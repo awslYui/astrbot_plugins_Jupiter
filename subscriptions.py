@@ -11,6 +11,7 @@ from bilibili_api import Credential, live, user
 import feedparser
 
 from .lifecycle import consume_task
+from .comments import CommentMonitor, COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
 
 
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
@@ -57,6 +58,10 @@ def sources_from_config(config):
         if not web_url(url):
             raise ValueError(f'订阅源 {index} 需要填写合法的 HTTP(S) 地址')
         sources.append(('feed', url.strip(), f'订阅源 {index}'))
+    if config.get('notify_own_comments') or config.get('notify_pinned_comments'):
+        uids = {int(value) for uid in config.get('extra_uids', [])
+                if (value := str(uid).strip()).isascii() and value.isdecimal() and 0 < len(value) <= 20 and int(value)}
+        sources.extend(('comment', uid, f'作品评论 UID {uid}') for uid in sorted(uids))
     return sources
 
 
@@ -138,6 +143,9 @@ class SubscriptionMonitor:
         self.check_task = None
         self.live_task = None
         self.live_check_task = None
+        self.comment_task = None
+        self.comment_check_task = None
+        self.comments = CommentMonitor(config, self.send, self.save_state)
         self.stopping = False
         self.session = None
 
@@ -160,7 +168,8 @@ class SubscriptionMonitor:
 
     def stop(self):
         self.stopping = True
-        tasks = {self.task, self.check_task, self.live_task, self.live_check_task} - {None, asyncio.current_task()}
+        tasks = {self.task, self.check_task, self.live_task, self.live_check_task,
+                 self.comment_task, self.comment_check_task} - {None, asyncio.current_task()}
         for task in tasks:
             task.cancel()
         if self.session is not None:
@@ -218,6 +227,10 @@ class SubscriptionMonitor:
                     previous = entry_id
             return
 
+        if kind == 'comment':
+            await self.comments.check(credential, target, value, key, previous)
+            return
+
         entries = await read_feed(session, value)
         if previous is None:
             self.save_state(key, [entry_id for entry_id, _ in entries])
@@ -237,15 +250,21 @@ class SubscriptionMonitor:
         )
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
             self.session = session
-            self.live_task = asyncio.create_task(self.poll_sources(session, credential, 'live', 'live_check_task'))
-            self.live_task.add_done_callback(consume_task)
+            for group in ('live', 'comment'):
+                if any(kind == group for kind, _, _ in self.sources):
+                    task = asyncio.create_task(self.poll_sources(session, credential, group, f'{group}_check_task'))
+                    task.add_done_callback(consume_task)
+                    setattr(self, f'{group}_task', task)
             try:
                 await self.poll_sources(session, credential, 'other', 'check_task')
             finally:
-                self.live_task.cancel()
+                for task in (self.live_task, self.comment_task):
+                    if task is not None:
+                        task.cancel()
 
     async def poll_sources(self, session, credential, group, task_attribute):
-        sources = [source for source in self.sources if (source[0] == 'live') == (group == 'live')]
+        sources = [source for source in self.sources
+                   if (source[0] if source[0] in {'live', 'comment'} else 'other') == group]
         if not sources:
             await asyncio.Future()
         backoff = 0
@@ -281,10 +300,19 @@ class SubscriptionMonitor:
                     if self.status.get(label) != state:
                         logger.warning('[Jupiter · 订阅] %s %s', label, state)
                     self.status[label] = state
+                    if group == 'comment' and self.comments.rate_limited(error):
+                        break
                 else:
                     self.status[label] = '已检查'
                 await asyncio.sleep(1)
-            interval = max(5, int(self.config.get('live_interval_seconds', 30))) if group == 'live' else max(60, int(self.config['interval_seconds']))
+            if group == 'live':
+                interval = max(5, int(self.config.get('live_interval_seconds', 30)))
+            elif group == 'comment':
+                interval = max(MIN_COMMENT_INTERVAL, int(self.config.get('comment_interval_seconds', COMMENT_INTERVAL)))
+            else:
+                interval = max(60, int(self.config['interval_seconds']))
             backoff = min(300, max(30, backoff * 2)) if failed else 0
+            if failed and group == 'comment':
+                interval += backoff
             await asyncio.sleep(max(interval, backoff))
 

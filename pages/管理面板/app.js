@@ -5,8 +5,8 @@
   const secretFields = ['bridge_token', 'bili_sessdata', 'bili_buvid3'];
   const listFields = ['extra_uids', 'bili_uids', 'bili_rooms'];
   const textFields = ['target_umo', 'bridge_url', 'bili_dedeuserid', 'danmaku_prefix'];
-  const numberFields = ['interval_seconds', 'live_interval_seconds', 'gift_min_yuan'];
-  const switchFields = ['notify_stream', 'notify_live_end', 'notify_superchat'];
+  const numberFields = ['interval_seconds', 'live_interval_seconds', 'gift_min_yuan', 'comment_interval_seconds'];
+  const switchFields = ['notify_stream', 'notify_live_end', 'notify_superchat', 'notify_room_entry', 'notify_own_comments', 'notify_pinned_comments'];
   let bridge;
   let state;
   let loadedRevision;
@@ -226,7 +226,7 @@
     listFields.forEach((field) => { settings[field] = $(field).value.split(/[\s,，]+/).filter(Boolean); });
     textFields.forEach((field) => { settings[field] = $(field).value.trim(); });
     numberFields.forEach((field) => {
-      if (!$(field).value.trim()) throw new Error('请填写两项轮询间隔和礼物最低金额');
+      if (!$(field).value.trim()) throw new Error('请填写轮询间隔和礼物最低金额');
       settings[field] = Number($(field).value);
     });
     switchFields.forEach((field) => { settings[field] = $(field).checked; });

@@ -39,6 +39,28 @@
     "description": "推送醒目留言",
     "default": false
   },
+  "notify_room_entry": {
+    "type": "bool",
+    "description": "关注用户进房提醒",
+    "hint": "仅匹配已监听房间中带有关注 UID 的进房事件。",
+    "default": false
+  },
+  "notify_own_comments": {
+    "type": "bool",
+    "description": "关注用户在本人作品下的新评论",
+    "default": false
+  },
+  "notify_pinned_comments": {
+    "type": "bool",
+    "description": "关注用户的作品置顶评论变化",
+    "default": false
+  },
+  "comment_interval_seconds": {
+    "type": "int",
+    "description": "评论轮询间隔（秒）",
+    "hint": "默认 300 秒，最低 120 秒。每个关注用户检查最近 3 条非视频动态和最近 3 个视频投稿。",
+    "default": 300
+  },
   "gift_min_yuan": {
     "type": "float",
     "description": "付费礼物最低金额（元）",

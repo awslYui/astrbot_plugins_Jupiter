@@ -198,7 +198,12 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         self.malformed_after_auth = True
         await self.owner.initialize()
         await self.wait_for_backoff()
-        self.assertTrue(self.created[0]._jupiter_transport.client.get_wrapped_session().closed)
+        # The runtime queues socket cleanup before reporting backoff. The
+        # session can still be closing when the status first becomes visible.
+        session = self.created[0]._jupiter_transport.client.get_wrapped_session()
+        async with asyncio.timeout(1):
+            while not session.closed:
+                await asyncio.sleep(0.01)
         self.assertFalse(self.plugin.stopping)
         self.assertTrue(all(not task.done() for task in self.plugin.tasks))
 

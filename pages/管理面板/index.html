@@ -47,7 +47,7 @@
             </div>
             <div class="extra-users">
               <label for="extra_uids">关注用户 UID</label>
-              <div><textarea id="extra_uids" rows="2" placeholder="例如 672328094，多个 UID 用逗号或换行分隔"></textarea><p class="hint">例如填写嘉然的 UID 672328094，就会转发她在以上任一房间发出的弹幕。只能检测已添加的房间。</p></div>
+              <div><textarea id="extra_uids" rows="2" placeholder="例如 672328094，多个 UID 用逗号或换行分隔"></textarea><p class="hint">弹幕、进房和作品评论共用这份名单。直播间事件仅来自已添加的房间。</p></div>
             </div>
           </section>
 
@@ -86,6 +86,15 @@
           <div class="toggle-row"><div><label for="notify_stream">实时开播与下播提醒</label><p class="hint">使用弹幕事件源中的直播状态变化。</p></div><input id="notify_stream" type="checkbox" role="switch"></div>
           <div class="toggle-row"><div><label for="notify_live_end">轮询时提醒下播</label><p class="hint">对“开播提醒房间”同时推送下播消息。</p></div><input id="notify_live_end" type="checkbox" role="switch"></div>
           <div class="toggle-row"><label for="notify_superchat">醒目留言提醒</label><input id="notify_superchat" type="checkbox" role="switch"></div>
+          <div class="toggle-row"><div><label for="notify_room_entry">关注用户进房提醒</label><p class="hint">直播事件源提供可匹配的 UID 时推送。时间使用北京时间。</p></div><input id="notify_room_entry" type="checkbox" role="switch"></div>
+        </section>
+        <section class="panel settings-panel feeds-panel">
+          <div class="panel-heading"><h2>关注用户的作品评论</h2></div>
+          <label for="comment_interval_seconds">评论轮询间隔（秒）</label>
+          <input id="comment_interval_seconds" type="number" min="120" step="1">
+          <p class="hint">默认 300 秒，最低 120 秒。每人检查最近 3 条非视频动态和 3 个视频投稿，首次检查记录现状。</p>
+          <div class="toggle-row"><div><label for="notify_own_comments">本人评论提醒</label><p class="hint">检查关注用户在自己作品下的新评论和接口返回的部分楼中楼回复。</p></div><input id="notify_own_comments" type="checkbox" role="switch"></div>
+          <div class="toggle-row"><label for="notify_pinned_comments">置顶评论变化提醒</label><input id="notify_pinned_comments" type="checkbox" role="switch"></div>
         </section>
       </section>
 

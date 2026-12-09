@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 import bilibili_api
@@ -205,6 +205,89 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.config['danmaku_prefix'] = ''
         self.assertEqual(await self.plugin.room_prefix(999), '')
         self.assertIsNone(self.plugin.metadata_session)
+
+    async def test_followed_room_entry_checks_action_uid_and_event_time(self):
+        self.config.update(notify_room_entry=True, danmaku_prefix='')
+        self.plugin.rooms = RUNTIME.room_config(['123'], ['45'])
+        self.plugin.tasks.add(asyncio.create_task(self.plugin.deliver()))
+        unix_seconds = 1796815994
+        data = {'msg_type': 1, 'uid': 45, 'uname': '测试用户', 'timestamp': unix_seconds}
+        self.plugin.handle_event(123, 'INTERACT_WORD', {'data': {**data, 'msg_type': 2}})
+        self.plugin.handle_event(123, 'INTERACT_WORD_V2', {'data': {'pb_decoded': {**data, 'uid': 0}}})
+        self.plugin.handle_event(456, 'INTERACT_WORD', {'data': data})
+        self.plugin.handle_event(123, 'INTERACT_WORD_V2', {'data': {'pb_decoded': data}})
+        async with asyncio.timeout(1):
+            while not self.context.sent:
+                await asyncio.sleep(0.01)
+        expected = '测试用户 进入直播间\n时间：2026-12-09 19:33:14'
+        self.assertEqual(self.context.sent, [(Event.unified_msg_origin, expected)])
+        bridge = {'type': 'interaction', 'uid': 45, 'username': '测试用户',
+                  'action': 1, 'timestampNormalized': unix_seconds * 1000}
+        self.assertEqual(RUNTIME.label_event('interaction', bridge, {45}, self.config), expected)
+        self.assertIsNone(RUNTIME.label_event('interaction', bridge, {45}, {}))
+
+    async def test_comment_changes_baseline_deduplication_and_retry(self):
+        self.config.update(extra_uids=['45'], notify_own_comments=True, notify_pinned_comments=True)
+        monitor = self.plugin.subscriptions
+        monitor.poll = self.pause_polling
+        await self.plugin.initialize()
+        self.assertIn(('comment', 45, '作品评论 UID 45'), monitor.sources)
+        comments = SUBSCRIPTIONS.CommentMonitor.check.__globals__
+        published = 1796815000
+        old = {'rpid': 101, 'mid': 45, 'ctime': published,
+               'member': {'uname': '作者'}, 'content': {'message': '旧评论'}}
+        new = {**old, 'rpid': 103, 'ctime': published + 100, 'content': {'message': '本人留言'}}
+        replacement = {**old, 'rpid': 104, 'mid': 99,
+                       'member': {'uname': '观众'}, 'content': {'message': '被作者置顶'}}
+        account = SimpleNamespace(
+            get_dynamics_new=AsyncMock(return_value={'items': [{
+                'id_str': '222', 'basic': {'comment_type': 17, 'rid_str': '333'},
+                'modules': {'module_author': {'mid': 45, 'name': '作者', 'pub_ts': published}},
+            }]}),
+            get_videos=AsyncMock(return_value={'list': {'vlist': [
+                {'aid': 444, 'mid': 45, 'author': '作者', 'created': published},
+            ]}}),
+        )
+        pages = {
+            333: {'replies': [old], 'upper': {'top': old}},
+            444: {'replies': [], 'top': None},
+        }
+
+        async def read(oid, kind, **kwargs):
+            self.assertEqual(kind.value, 17 if oid == 333 else 1)
+            return pages[oid]
+
+        async def check():
+            await monitor.check(None, None, Event.unified_msg_origin, 'comment', 45)
+
+        original_sleep = asyncio.sleep
+        with (patch.object(comments['user'], 'User', return_value=account),
+              patch.object(comments['comment'], 'get_comments', side_effect=read),
+              patch.object(SUBSCRIPTIONS.asyncio, 'sleep', lambda _: original_sleep(0)),
+              patch.dict(comments, time=lambda: published + 10)):
+            await check()
+            self.assertFalse(self.context.sent)
+            pages[333] = {'replies': [new, old], 'upper': {'top': replacement}}
+            self.context.fail = True
+            with self.assertRaises(RuntimeError):
+                await check()
+            self.context.fail = False
+            with patch.dict(comments, time=lambda: published + 200):
+                await check()
+                self.assertIn('更换了置顶评论', self.context.sent[0][1])
+                self.assertIn('观众：被作者置顶', self.context.sent[0][1])
+                self.assertIn('本人留言', self.context.sent[1][1])
+                self.assertEqual(len(self.context.sent), 2)
+                monitor.state = json.loads(monitor.state_path.read_text(encoding='utf-8'))
+                pages[333] = {'replies': []}
+                with self.assertRaises(ValueError):
+                    await check()
+                self.assertEqual(len(self.context.sent), 2)
+                pages[333] = {'replies': [new], 'upper': {'top': None}}
+                await check()
+                self.assertIn('置顶评论已移除', self.context.sent[-1][1])
+                await check()
+                self.assertEqual(len(self.context.sent), 3)
 
     async def test_room_name_fetch_is_cached_and_session_is_closed(self):
         import aiohttp

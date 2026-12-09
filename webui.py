@@ -10,9 +10,10 @@ from yarl import URL
 from .lifecycle import consume_task
 from .runtime import room_config, room_name_config, tracking_settings
 from .subscriptions import sources_from_config
+from .comments import COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
 
 
-VERSION = '0.4.0'
+VERSION = '0.5.0'
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
 SECRET_FIELDS = ('bridge_token', 'bili_sessdata', 'bili_buvid3')
 SCHEMA = json.loads((Path(__file__).parent / '_conf_schema.json').read_text(encoding='utf-8'))
@@ -53,6 +54,8 @@ def validated_config(config, settings):
         raise ValueError('订阅轮询间隔至少为 60 秒')
     if updated.get('live_interval_seconds', 30) < 5:
         raise ValueError('直播状态轮询间隔至少为 5 秒')
+    if updated.get('comment_interval_seconds', COMMENT_INTERVAL) < MIN_COMMENT_INTERVAL:
+        raise ValueError(f'评论轮询间隔至少为 {MIN_COMMENT_INTERVAL} 秒')
     if len(updated.get('danmaku_prefix', '')) > 200 or '\n' in updated.get('danmaku_prefix', ''):
         raise ValueError('直播间通知前缀需要填写 200 字以内的单行文本')
     if updated['gift_min_yuan'] < 0:
@@ -101,6 +104,8 @@ class PluginWebUI:
         warnings = [value for value in (runtime.errors, runtime.subscriptions.problem, runtime.migration_status) if value]
         if rooms and not settings['extra_uids']:
             warnings.append('尚未配置关注 UID，收到的普通弹幕不会转发')
+        if not settings['extra_uids'] and any(settings[field] for field in ('notify_room_entry', 'notify_own_comments', 'notify_pinned_comments')):
+            warnings.append('请填写关注用户 UID，以接收进房或评论提醒')
         return {
             'version': VERSION, 'revision': revision(config), 'settings': settings,
             'secrets_configured': {key: bool(config.get(key)) for key in SECRET_FIELDS},

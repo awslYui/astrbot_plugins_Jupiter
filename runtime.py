@@ -13,6 +13,7 @@ from .lifecycle import consume_task, finish_tasks
 from .bili_transport import create_danmaku
 from .migration import import_legacy_eop
 from .subscriptions import SubscriptionMonitor
+from .activity_time import event_time
 
 
 def positive_id(value):
@@ -64,6 +65,24 @@ def room_name_config(lines):
 
 
 def label_event(kind, raw, watched, options):
+    if kind in {'INTERACT_WORD', 'INTERACT_WORD_V2', 'interaction'}:
+        if not options.get('notify_room_entry'):
+            return None
+        if kind == 'interaction':
+            data = raw
+            action, name, stamp = data.get('action'), data.get('username'), data.get('timestampNormalized')
+        else:
+            data = raw.get('data')
+            if isinstance(data, dict) and kind == 'INTERACT_WORD_V2':
+                data = data.get('pb_decoded')
+            if not isinstance(data, dict):
+                return None
+            action, name, stamp = data.get('msg_type'), data.get('uname'), data.get('timestamp')
+        uid = positive_id(data.get('uid'))
+        if not isinstance(action, bool) and str(action) == '1' and uid in watched:
+            name = name.strip()[:80] if isinstance(name, str) and name.strip() else str(uid)
+            return f'{name} 进入直播间\n时间：{event_time(stamp, time())}'
+        return None
     if kind == 'DANMU_MSG':
         info = raw.get('info', [])
         if isinstance(info, list) and len(info) >= 3 and isinstance(info[2], list) and len(info[2]) >= 2:
@@ -129,7 +148,6 @@ class MonitorRuntime:
         except (ValueError, OSError) as error:
             self.migration_status = f'旧 EoP 设置导入失败（{type(error).__name__}），请检查 WebUI 配置'
             logger.warning('[Jupiter] %s', self.migration_status)
-        await self.subscriptions.initialize()
         try:
             rooms, watched = tracking_settings(self.config['rooms'], self.config['extra_uids'])
             if rooms != self.config['rooms'] or watched != self.config['extra_uids']:
@@ -150,6 +168,8 @@ class MonitorRuntime:
         except (ValueError, OSError) as error:
             self.errors = str(error)
             logger.warning('[Jupiter] %s', self.errors)
+        await self.subscriptions.initialize()
+        if self.errors:
             return
         if not self.rooms:
             return
