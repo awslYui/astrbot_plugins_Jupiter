@@ -223,8 +223,36 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.context.sent, [(Event.unified_msg_origin, expected)])
         bridge = {'type': 'interaction', 'uid': 45, 'username': '测试用户',
                   'action': 1, 'timestampNormalized': unix_seconds * 1000}
-        self.assertEqual(RUNTIME.label_event('interaction', bridge, {45}, self.config), expected)
-        self.assertIsNone(RUNTIME.label_event('interaction', bridge, {45}, {}))
+        key, fields = RUNTIME.notification_event('interaction', bridge, {45}, self.config)
+        self.assertEqual(await self.plugin.render_room_message(123, key, fields), expected)
+        self.assertIsNone(RUNTIME.notification_event('interaction', bridge, {45}, {}))
+
+    async def test_saved_message_templates_render_through_delivery_and_can_reset(self):
+        response = await self.web_save({'message_templates': {
+            'danmaku': '房间 {房间号} · {用户名}\n{正文}',
+            'room_entry': '{未知变量}',
+        }})
+        self.assertEqual(response['status'], 'error')
+        self.assertEqual(self.config.get('message_templates'), {})
+        response = await self.web_save({'danmaku_prefix': '测试直播 ', 'message_templates': {
+            'danmaku': '房间 {房间号} · {用户名}\n{正文}',
+        }})
+        self.assertEqual(response['status'], 'ok')
+        runtime = self.owner.runtime
+        runtime.rooms = RUNTIME.room_config(['123'], ['45'])
+        runtime.tasks.add(asyncio.create_task(runtime.deliver()))
+        runtime.handle_event(123, 'message', {'uid': 45, 'username': '和纯子', 'message': '测试 {房间号}'})
+        async with asyncio.timeout(1):
+            while not self.context.sent:
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.context.sent[0][1], '房间 123 · 和纯子\n测试 {房间号}')
+        self.assertIsNone(runtime.metadata_session)
+        response = await self.web_save({'message_templates': {'danmaku': ''}})
+        self.assertEqual(response['status'], 'ok')
+        self.assertEqual(response['data']['settings']['message_templates'], {})
+        text = await self.owner.runtime.render_room_message(
+            123, 'danmaku', {'用户名': '和纯子', 'UID': '45', '正文': '测试'})
+        self.assertEqual(text, '测试直播和纯子：测试')
 
     async def test_comment_changes_baseline_deduplication_and_retry(self):
         self.config.update(extra_uids=['45'], notify_own_comments=True, notify_pinned_comments=True)
@@ -267,6 +295,10 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
               patch.dict(comments, time=lambda: published + 10)):
             await check()
             self.assertFalse(self.context.sent)
+            self.config['message_templates'] = {
+                'pinned': '【{动作}】{评论者}：{正文}\n{链接}',
+                'comment': '【本人】{评论者}：{正文}',
+            }
             pages[333] = {'replies': [new, old], 'upper': {'top': replacement}}
             self.context.fail = True
             with self.assertRaises(RuntimeError):
@@ -276,7 +308,8 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
                 await check()
                 self.assertIn('更换了置顶评论', self.context.sent[0][1])
                 self.assertIn('观众：被作者置顶', self.context.sent[0][1])
-                self.assertIn('本人留言', self.context.sent[1][1])
+                self.assertTrue(self.context.sent[0][1].endswith('https://t.bilibili.com/222'))
+                self.assertEqual(self.context.sent[1][1], '【本人】作者：本人留言')
                 self.assertEqual(len(self.context.sent), 2)
                 monitor.state = json.loads(monitor.state_path.read_text(encoding='utf-8'))
                 pages[333] = {'replies': []}

@@ -5,6 +5,7 @@ from time import time
 from bilibili_api import comment, user
 
 from .activity_time import event_time
+from .templates import render
 
 
 RECENT_WORKS = 3
@@ -28,6 +29,7 @@ class Work:
     owner: str
     title: str
     published: int
+    link: str = ''
 
     @property
     def key(self):
@@ -63,9 +65,11 @@ def dynamic_works(data, uid):
             or mapping(mapping(major.get('opus')).get('summary')).get('text')
             or f'动态 {item.get("id_str") or oid}'
         )
+        dynamic_id = number(item.get('id_str'))
         works.append(Work(
             comment.CommentResourceType(comment_type), oid, str(author.get('name') or uid),
             ' '.join(str(title).split())[:80], number(author.get('pub_ts')),
+            f'https://t.bilibili.com/{dynamic_id}' if dynamic_id else '',
         ))
     works.sort(key=lambda work: work.published, reverse=True)
     drafts = [work for work in works if work.kind != comment.CommentResourceType.VIDEO][:RECENT_WORKS]
@@ -79,7 +83,8 @@ def video_works(data, uid):
         raise ValueError('视频投稿列表返回格式异常')
     return [
         Work(comment.CommentResourceType.VIDEO, oid, str(item.get('author') or uid),
-             ' '.join(str(item.get('title') or f'视频 {oid}').split())[:80], number(item.get('created')))
+             ' '.join(str(item.get('title') or f'视频 {oid}').split())[:80], number(item.get('created')),
+             f'https://www.bilibili.com/video/av{oid}')
         for item in map(mapping, items[:RECENT_WORKS])
         if (oid := number(item.get('aid'))) and number(item.get('mid')) in {0, uid}
     ]
@@ -194,23 +199,26 @@ class CommentMonitor:
                 del info['works'][next(iter(info['works']))]
             self.save_state(key, {'started': started, 'works': dict(info['works'])})
 
-        place = f'{work.owner}的《{work.title}》评论区'
         if baseline:
             seen.update(timely)
             record(pinned_id)
             return
+        now = time()
+        fields = {'作者': work.owner, '作品标题': work.title, '链接': work.link, '检测时间': event_time(now, now)}
         if pinned_id != current['pin']:
             if self.config.get('notify_pinned_comments'):
-                now = time()
-                stamp = event_time(now, now)
                 if pinned_id:
                     action = '更换了置顶评论' if current['pin'] else '出现了置顶评论'
                     posted = number(pinned.get('ctime'))
-                    publication = f'\n评论时间：{event_time(posted, now)}' if posted else ''
-                    await self.send(target, f'{place}{action}\n{reply_author(pinned)}：{reply_body(pinned)}{publication}\n检测时间：{stamp}')
+                    stamp = event_time(posted, now) if posted else ''
+                    text = render(self.config, 'pinned', {
+                        **fields, '动作': action, '评论者': reply_author(pinned), '正文': reply_body(pinned),
+                        '评论时间': stamp, '评论时间行': f'\n评论时间：{stamp}' if stamp else '',
+                    })
+                    await self.send(target, text)
                     seen.add(pinned_id)
                 else:
-                    await self.send(target, f'{place}的置顶评论已移除\n检测时间：{stamp}')
+                    await self.send(target, render(self.config, 'unpinned', fields))
             record(pinned_id)
         elif work.key not in info['works']:
             record(pinned_id)
@@ -219,8 +227,10 @@ class CommentMonitor:
             if identifier in seen:
                 continue
             if self.config.get('notify_own_comments'):
-                stamp = event_time(reply.get('ctime'), time())
+                stamp = event_time(reply.get('ctime'), now)
                 action = '回复了评论' if number(reply.get('root')) else '发布了评论'
-                await self.send(target, f'{reply_author(reply)}于{stamp}在{place}{action}：\n{reply_body(reply)}')
+                await self.send(target, render(self.config, 'comment', {
+                    **fields, '动作': action, '评论者': reply_author(reply), '正文': reply_body(reply), '评论时间': stamp,
+                }))
             seen.add(identifier)
             record(pinned_id)

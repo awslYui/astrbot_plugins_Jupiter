@@ -2,6 +2,19 @@
 
 Jupiter 监听 B 站直播间弹幕、进房、关注用户本人作品下的评论和置顶变化，也支持 B 站动态、直播状态与 RSS、Atom、JSON 订阅。通知发送到绑定的 AstrBot 会话。功能设计参考 [LAPLACE Jupiter](https://github.com/laplace-live/jupiter) 和 [LAPLACE EoP](https://laplace.live/eye-of-providence)。
 
+## 自定义推送消息格式
+
+打开 **Jupiter 管理面板 → 通知设置 → 推送消息模板**，选择消息类型，编辑并预览，然后点击 **保存并应用**。模板支持直接换行。页面会列出可用变量，点击可插入，清空模板或点击恢复按钮可恢复默认格式。
+
+例如把「进房提醒」设为以下两行，就会按此格式推送。
+
+```text
+{用户名} 进入直播间
+时间：{时间}
+```
+
+弹幕、进房、开播、下播、醒目留言、礼物、本人评论、置顶新增或更换、置顶移除、B 站动态和 RSS 可分别设置。直播类模板支持 `{前缀}`、`{主播名}`、`{房间号}`、`{房间链接}` 和 `{时间}`。`{前缀}` 引用原有的直播间通知前缀设置。评论类型可使用 `{评论者}`、`{作品标题}`、`{评论时间}` 等当前类型提供的变量。预览使用示例数据。
+
 ## 安装与升级
 
 1. 在 AstrBot WebUI 的 **插件 → 安装插件（+）→ 从链接安装** 中填入本仓库地址，或更新已安装的 Jupiter。需要 AstrBot 4.26.0+，QQ 侧使用支持主动消息的适配器，例如 OneBot v11。[仓库地址](https://github.com/awslYui/astrbot_plugins_Jupiter) · [AstrBot 插件安装](https://docs.astrbot.app/use/plugin.html)

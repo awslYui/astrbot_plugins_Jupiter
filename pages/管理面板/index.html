@@ -68,15 +68,31 @@
 
       <section id="notifications" role="tabpanel" aria-labelledby="tab-notifications" hidden>
         <section class="panel settings-panel">
+          <div class="panel-heading"><h2>推送消息模板</h2></div>
+          <label for="template-type">消息类型</label>
+          <select id="template-type"></select>
+          <div class="template-editor">
+            <label for="template-text">消息格式</label>
+            <textarea id="template-text" rows="5" maxlength="2000" aria-describedby="template-hint"></textarea>
+            <p class="hint" id="template-hint">可直接换行。点击下方变量插入光标处，留空使用默认格式。</p>
+            <div id="template-variables" class="template-variables" aria-label="可插入的变量"></div>
+            <button type="button" id="template-reset">恢复此类型的默认格式</button>
+          </div>
+          <div class="notification-preview">
+            <span>消息预览 · 示例数据</span>
+            <output id="notification-preview" for="template-text template-type"></output>
+            <p id="template-warning" class="hint" hidden></p>
+          </div>
+          <div class="divider"></div>
+          <label for="danmaku_prefix">直播间通知前缀</label>
+          <input id="danmaku_prefix" maxlength="200" placeholder="【{主播名}直播间】" autocomplete="off">
+          <p class="hint">直播间模板的 {前缀} 引用此设置。支持 {主播名}、{房间号}，也可填固定文字或留空。</p>
+        </section>
+        <section class="panel settings-panel feeds-panel">
           <div class="panel-heading"><h2>推送会话</h2></div>
           <label for="target_umo">目标会话 UMO</label>
           <div class="input-action"><input id="target_umo" placeholder="平台 ID:GroupMessage:群号" autocomplete="off"><button type="button" id="test-send">测试已保存目标</button></div>
           <p class="hint">在目标 QQ 群发送 /sid 获取 UMO，或发送 /jupiter_bind 直接绑定。</p>
-          <div class="divider"></div>
-          <label for="danmaku_prefix">直播间通知前缀</label>
-          <input id="danmaku_prefix" maxlength="200" placeholder="【{主播名}直播间】" autocomplete="off">
-          <p class="hint">支持 {主播名}、{房间号}，也可填固定文字或留空。主播名优先采用房间的通知名称，未填写时自动获取。通知不附直播间链接。</p>
-          <div class="notification-preview"><span>弹幕预览 · 使用首个监听房间</span><output id="notification-preview"></output></div>
           <div class="divider"></div>
           <div class="field-grid">
             <div><label for="live_interval_seconds">直播状态轮询间隔（秒）</label><input id="live_interval_seconds" type="number" min="5" step="1"><p class="hint">默认 30 秒，最低 5 秒，每轮完成后等待。请求耗时和房间数量会增加实际延迟；失败时自动延长等待。</p></div>

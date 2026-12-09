@@ -11,9 +11,10 @@ from .lifecycle import consume_task
 from .runtime import room_config, room_name_config, tracking_settings
 from .subscriptions import sources_from_config
 from .comments import COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
+from .templates import template_metadata, validate_templates
 
 
-VERSION = '0.5.0'
+VERSION = '0.6.0'
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
 SECRET_FIELDS = ('bridge_token', 'bili_sessdata', 'bili_buvid3')
 SCHEMA = json.loads((Path(__file__).parent / '_conf_schema.json').read_text(encoding='utf-8'))
@@ -33,7 +34,9 @@ def validated_config(config, settings):
         field = SCHEMA[key]
         if key in SECRET_FIELDS and value is None:
             value = ''
-        if field['type'] == 'list':
+        if key == 'message_templates':
+            value = validate_templates(value)
+        elif field['type'] == 'list':
             if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
                 raise ValueError(f'{field["description"]}需要填写文本列表')
             value = list(dict.fromkeys(item.strip() for item in value if item.strip()))
@@ -108,6 +111,7 @@ class PluginWebUI:
             warnings.append('请填写关注用户 UID，以接收进房或评论提醒')
         return {
             'version': VERSION, 'revision': revision(config), 'settings': settings,
+            'message_templates': template_metadata(),
             'secrets_configured': {key: bool(config.get(key)) for key in SECRET_FIELDS},
             'running': runtime.initialized and not runtime.stopping and not self.plugin.closing,
             'rooms': rooms, 'sources': sources, 'warnings': warnings,

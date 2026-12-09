@@ -12,6 +12,7 @@ import feedparser
 
 from .lifecycle import consume_task
 from .comments import CommentMonitor, COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
+from .templates import render
 
 
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
@@ -65,7 +66,7 @@ def sources_from_config(config):
     return sources
 
 
-def dynamic_entries(data):
+def dynamic_entries(data, config):
     if 'items' not in data or not isinstance(data['items'], (list, type(None))):
         raise ValueError('B 站动态返回了未识别的结构')
     entries = {}
@@ -83,11 +84,13 @@ def dynamic_entries(data):
         if not body:
             opus = major.get('opus') or {}
             body = opus.get('title') or (opus.get('summary') or {}).get('text')
-        entries[item_id] = f'【Jupiter · B 站动态】{author}\n{str(body or "发布了新动态")[:450]}\nhttps://t.bilibili.com/{item_id}'
+        entries[item_id] = render(config, 'dynamic', {
+            '作者': author, '正文': str(body or '发布了新动态')[:450], '链接': f'https://t.bilibili.com/{item_id}',
+        })
     return [(key, entries[key]) for key in sorted(entries, key=int)[-30:]]
 
 
-def feed_entries(body, source_url):
+def feed_entries(body, source_url, config=None):
     if body.lstrip().startswith(b'{') or body.startswith(b'\xef\xbb\xbf{'):
         feed = json.loads(body)
         items = feed.get('items')
@@ -111,16 +114,16 @@ def feed_entries(body, source_url):
         headline = clean_text(item.get('title')) or '有新条目'
         summary = clean_text(item.get('summary') or item.get('description') or item.get('content_text'))
         name = clean_text(title) or '订阅源'
-        text = f'【Jupiter · {name[:80]}】{headline[:160]}'
-        if summary:
-            text += '\n' + summary[:350]
-        if link:
-            text += '\n' + link[:500]
-        entries[key] = text
+        summary = summary[:350]
+        link = link[:500]
+        entries[key] = render(config or {}, 'feed', {
+            '订阅源': name[:80], '标题': headline[:160], '摘要': summary, '链接': link,
+            '摘要行': f'\n{summary}' if summary else '', '链接行': f'\n{link}' if link else '',
+        })
     return list(entries.items())
 
 
-async def read_feed(session, url):
+async def read_feed(session, url, config):
     async with session.get(url) as response:
         response.raise_for_status()
         body = bytearray()
@@ -128,7 +131,7 @@ async def read_feed(session, url):
             body.extend(chunk)
             if len(body) > MAX_FEED_BYTES:
                 raise ValueError('订阅源响应超过 2 MiB')
-        return await asyncio.to_thread(feed_entries, bytes(body), str(response.url))
+        return await asyncio.to_thread(feed_entries, bytes(body), str(response.url), config)
 
 
 class SubscriptionMonitor:
@@ -216,7 +219,7 @@ class SubscriptionMonitor:
             return
 
         if kind == 'dynamic':
-            entries = dynamic_entries(await user.User(value, credential=credential).get_dynamics_new())
+            entries = dynamic_entries(await user.User(value, credential=credential).get_dynamics_new(), self.config)
             if previous is None:
                 self.save_state(key, entries[-1][0] if entries else '0')
                 return
@@ -231,7 +234,7 @@ class SubscriptionMonitor:
             await self.comments.check(credential, target, value, key, previous)
             return
 
-        entries = await read_feed(session, value)
+        entries = await read_feed(session, value, self.config)
         if previous is None:
             self.save_state(key, [entry_id for entry_id, _ in entries])
             return

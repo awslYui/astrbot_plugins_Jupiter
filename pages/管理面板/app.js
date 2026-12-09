@@ -14,6 +14,8 @@
   let busy = true;
   let rowCounter = 0;
   let pollTimer;
+  let templateDraft = {};
+  const templateToken = /\{([a-zA-Z0-9_\u4e00-\u9fff]+)\}/g;
   const clearSecrets = new Set();
 
   function message(text, kind = '') {
@@ -24,7 +26,7 @@
 
   function setBusy(value) {
     busy = value;
-    document.querySelectorAll('button, input, textarea').forEach((element) => { element.disabled = value; });
+    document.querySelectorAll('button, input, textarea, select').forEach((element) => { element.disabled = value; });
     $('save').textContent = value && state ? '正在应用…' : '保存并应用';
     if (!value) {
       $('test-send').disabled = !state?.settings.target_umo;
@@ -104,12 +106,57 @@
     return row;
   }
 
+  function substitute(template, values) {
+    return template.replace(templateToken, (token, field) => Object.hasOwn(values, field) ? values[field] : token);
+  }
+
   function renderPreview() {
-    const row = $('room-rows').firstElementChild;
-    const room = row?.querySelector('[data-room]').value.trim() || '22637261';
-    const name = row?.querySelector('[data-name]').value.trim() || state?.rooms.find((entry) => entry.room_id === room)?.name || '主播名';
-    const prefix = $('danmaku_prefix').value.replaceAll('{主播名}', name).replaceAll('{房间号}', room);
-    $('notification-preview').textContent = `${prefix}和纯子：测试`;
+    const spec = state?.message_templates[$('template-type').value];
+    if (!spec) return;
+    const values = { ...spec.example };
+    if (spec.room) {
+      const row = $('room-rows').firstElementChild;
+      const room = row?.querySelector('[data-room]').value.trim() || values.房间号;
+      const name = row?.querySelector('[data-name]').value.trim() || state.rooms.find((entry) => entry.room_id === room)?.name || values.主播名;
+      values.房间号 = room;
+      values.主播名 = name;
+      values.房间链接 = `https://live.bilibili.com/${room}`;
+      values.前缀 = substitute($('danmaku_prefix').value.trim(), { 主播名: name, 房间号: room });
+    }
+    const template = $('template-text').value;
+    const invalid = [...new Set([...template.matchAll(templateToken)].map((match) => match[1]))]
+      .filter((field) => !Object.hasOwn(values, field));
+    const warning = $('template-warning');
+    warning.textContent = invalid.length ? `当前类型不支持 ${invalid.map((field) => `{${field}}`).join('、')}` : '';
+    warning.hidden = !invalid.length;
+    const fallback = substitute(spec.default, values);
+    const custom = template.trim() ? substitute(template, values) : fallback;
+    $('notification-preview').textContent = custom.trim() ? custom : fallback;
+  }
+
+  function loadTemplateEditor() {
+    const type = $('template-type').value;
+    const spec = state.message_templates[type];
+    const editor = $('template-text');
+    editor.value = templateDraft[type] || '';
+    editor.placeholder = spec.default;
+    const variables = $('template-variables');
+    variables.replaceChildren();
+    for (const field of Object.keys(spec.example)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = `{${field}}`;
+      button.addEventListener('click', () => {
+        const length = editor.value.length - (editor.selectionEnd - editor.selectionStart) + button.textContent.length;
+        if (length > editor.maxLength) return;
+        editor.setRangeText(button.textContent, editor.selectionStart, editor.selectionEnd, 'end');
+        templateDraft[type] = editor.value;
+        editor.focus();
+        markDirty();
+      });
+      variables.append(button);
+    }
+    renderPreview();
   }
 
   function addFeed(url = '') {
@@ -186,6 +233,12 @@
     listFields.forEach((field) => { $(field).value = settings[field].join(field === 'extra_uids' ? ', ' : '\n'); });
     [...textFields, ...numberFields].forEach((field) => { $(field).value = settings[field]; });
     switchFields.forEach((field) => { $(field).checked = settings[field]; });
+    templateDraft = { ...settings.message_templates };
+    const select = $('template-type');
+    const previous = select.value;
+    select.replaceChildren(...Object.entries(snapshot.message_templates).map(([key, spec]) => new Option(spec.name, key)));
+    if (previous && Object.hasOwn(snapshot.message_templates, previous)) select.value = previous;
+    loadTemplateEditor();
     clearSecrets.clear();
     secretFields.forEach((field) => {
       $(field).value = '';
@@ -213,6 +266,7 @@
 
   function collectSettings() {
     const settings = {};
+    settings.message_templates = { ...templateDraft };
     settings.room_names = [];
     settings.rooms = Array.from(document.querySelectorAll('#room-rows tr')).flatMap((row) => {
       const room = row.querySelector('[data-room]').value.trim();
@@ -254,8 +308,20 @@
     }
   });
 
-  $('settings').addEventListener('input', markDirty);
-  $('settings').addEventListener('change', markDirty);
+  $('template-type').addEventListener('change', loadTemplateEditor);
+  $('template-text').addEventListener('input', (event) => {
+    templateDraft[$('template-type').value] = event.target.value;
+  });
+  $('template-reset').addEventListener('click', () => {
+    delete templateDraft[$('template-type').value];
+    $('template-text').value = '';
+    markDirty();
+  });
+  for (const name of ['input', 'change']) {
+    $('settings').addEventListener(name, (event) => {
+      if (event.target !== $('template-type')) markDirty();
+    });
+  }
   $('add-room').addEventListener('click', () => { const row = addRoom(); row.querySelector('input').focus(); markDirty(); });
   $('add-feed').addEventListener('click', () => { addFeed().focus(); markDirty(); });
   secretFields.forEach((field) => {

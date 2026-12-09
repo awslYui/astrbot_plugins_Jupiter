@@ -20,8 +20,27 @@
   "danmaku_prefix": {
     "type": "string",
     "description": "直播间通知前缀",
-    "hint": "支持 {主播名}、{房间号}，可以改为固定文字或留空；不附直播间链接。",
+    "hint": "消息模板中的 {前缀} 使用此设置。支持 {主播名} 和 {房间号}。",
     "default": "【{主播名}直播间】"
+  },
+  "message_templates": {
+    "type": "object",
+    "description": "推送消息模板",
+    "hint": "留空使用默认格式。建议在 Jupiter 管理面板中查看变量和预览。",
+    "default": {},
+    "items": {
+      "danmaku": {"type": "text", "description": "弹幕", "default": ""},
+      "room_entry": {"type": "text", "description": "进房提醒", "default": ""},
+      "live_start": {"type": "text", "description": "开播提醒", "default": ""},
+      "live_end": {"type": "text", "description": "下播提醒", "default": ""},
+      "superchat": {"type": "text", "description": "醒目留言", "default": ""},
+      "gift": {"type": "text", "description": "礼物提醒", "default": ""},
+      "comment": {"type": "text", "description": "本人评论", "default": ""},
+      "pinned": {"type": "text", "description": "置顶评论新增或更换", "default": ""},
+      "unpinned": {"type": "text", "description": "置顶评论移除", "default": ""},
+      "dynamic": {"type": "text", "description": "B 站动态", "default": ""},
+      "feed": {"type": "text", "description": "RSS 订阅", "default": ""}
+    }
   },
   "target_umo": {
     "type": "string",

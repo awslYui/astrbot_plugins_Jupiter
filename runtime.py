@@ -14,6 +14,7 @@ from .bili_transport import create_danmaku
 from .migration import import_legacy_eop
 from .subscriptions import SubscriptionMonitor
 from .activity_time import event_time
+from .templates import DEFAULT_PREFIX, TOKEN, configured_template, render, substitute
 
 
 def positive_id(value):
@@ -64,7 +65,7 @@ def room_name_config(lines):
     return names
 
 
-def label_event(kind, raw, watched, options):
+def notification_event(kind, raw, watched, options):
     if kind in {'INTERACT_WORD', 'INTERACT_WORD_V2', 'interaction'}:
         if not options.get('notify_room_entry'):
             return None
@@ -81,34 +82,43 @@ def label_event(kind, raw, watched, options):
         uid = positive_id(data.get('uid'))
         if not isinstance(action, bool) and str(action) == '1' and uid in watched:
             name = name.strip()[:80] if isinstance(name, str) and name.strip() else str(uid)
-            return f'{name} 进入直播间\n时间：{event_time(stamp, time())}'
+            return 'room_entry', {'用户名': name, 'UID': uid, '时间': event_time(stamp, time())}
         return None
     if kind == 'DANMU_MSG':
         info = raw.get('info', [])
         if isinstance(info, list) and len(info) >= 3 and isinstance(info[2], list) and len(info[2]) >= 2:
             uid, name = info[2][:2]
             if positive_id(uid) in watched and isinstance(info[1], str) and info[1].strip():
-                return f'{name}：{info[1]}'
+                header = info[0]
+                stamp = header[4] if isinstance(header, list) and len(header) > 4 else None
+                return 'danmaku', {'用户名': str(name)[:100], 'UID': uid, '正文': info[1][:700],
+                                  '时间': event_time(stamp, time())}
     if kind == 'message' and positive_id(raw.get('uid')) in watched:
         if isinstance(raw.get('message'), str) and raw['message'].strip():
-            return f'{raw.get("username") or raw["uid"]}：{raw["message"]}'
+            return 'danmaku', {'用户名': str(raw.get('username') or raw['uid'])[:100], 'UID': raw['uid'],
+                              '正文': raw['message'][:700], '时间': event_time(raw.get('timestampNormalized'), time())}
     if kind in {'LIVE', 'live-start', 'PREPARING', 'live-end'} and options.get('notify_stream'):
-        return '开播了' if kind in {'LIVE', 'live-start'} else '已下播'
+        return ('live_start' if kind in {'LIVE', 'live-start'} else 'live_end'), {}
     data = raw.get('data') if kind.isupper() else raw
     if not isinstance(data, dict):
         return None
     if kind in {'SUPER_CHAT_MESSAGE', 'superchat', 'super-chat'} and options.get('notify_superchat'):
         name = (data.get('user_info') or {}).get('uname') or data.get('username') or '观众'
-        return f'醒目留言 · {name}：{data.get("message", "")}'
+        return 'superchat', {'用户名': str(name)[:100], '正文': str(data.get('message', ''))[:700],
+                            '时间': event_time(data.get('timestampNormalized') or data.get('start_time'), time())}
     threshold = max(0.0, float(options.get('gift_min_yuan', 0)))
     if kind == 'SEND_GIFT' and threshold and data.get('coin_type') == 'gold':
         total = data.get('total_coin')
         if isinstance(total, (int, float)) and total >= 1000 * threshold:
-            return f'{data.get("uname", "观众")} 赠送 {data.get("giftName", "礼物")} ×{data.get("num", 1)}（¥{total / 1000:g}）'
+            return 'gift', {'用户名': str(data.get('uname', '观众'))[:100], '礼物名': str(data.get('giftName', '礼物'))[:100],
+                            '数量': data.get('num', 1), '金额': f'{total / 1000:g}',
+                            '时间': event_time(data.get('timestamp'), time())}
     if kind == 'gift' and threshold and data.get('coinType') == 'gold':
         total = data.get('priceNormalized')
         if isinstance(total, (int, float)) and total >= threshold:
-            return f'{data.get("username", "观众")} 赠送 {data.get("giftName", "礼物")} ×{data.get("giftAmount", 1)}（¥{total:g}）'
+            return 'gift', {'用户名': str(data.get('username', '观众'))[:100], '礼物名': str(data.get('giftName', '礼物'))[:100],
+                            '数量': data.get('giftAmount', 1), '金额': f'{total:g}',
+                            '时间': event_time(data.get('timestampNormalized'), time())}
     return None
 
 
@@ -198,11 +208,10 @@ class MonitorRuntime:
             task.add_done_callback(consume_task)
         await finish_tasks(self.tasks | self.cleanup_tasks | subscription_tasks)
 
-    async def room_prefix(self, room):
+    async def room_name(self, room, fetch):
         real_room = self.room_aliases.get(room, room)
         name = self.room_names.get(room) or self.room_names.get(real_room)
-        template = self.config.get('danmaku_prefix', '【{主播名}直播间】')
-        if '{主播名}' in template and not name and self.name_retry_at.get(real_room, 0) <= time():
+        if fetch and not name and self.name_retry_at.get(real_room, 0) <= time():
             self.name_retry_at[real_room] = time() + 300
             try:
                 if self.metadata_session is None:
@@ -232,7 +241,27 @@ class MonitorRuntime:
                 logger.warning('[Jupiter] 房间 %s 的主播名暂未获取，可在管理面板填写通知名称', room)
         if self.stopping:
             raise asyncio.CancelledError
-        return template.replace('{主播名}', name if isinstance(name, str) and name else f'房间{room}').replace('{房间号}', str(room))
+        return name if isinstance(name, str) and name else f'房间{room}'
+
+    async def room_prefix(self, room, name=None):
+        template = self.config.get('danmaku_prefix', DEFAULT_PREFIX)
+        if name is None:
+            name = await self.room_name(room, '{主播名}' in template)
+        return substitute(template, {'主播名': name, '房间号': room})
+
+    async def render_room_message(self, room, key, fields):
+        template = configured_template(self.config, key)
+        dependencies = set(TOKEN.findall(template))
+        prefix = self.config.get('danmaku_prefix', DEFAULT_PREFIX)
+        fetch_name = '主播名' in dependencies or ('前缀' in dependencies and '{主播名}' in prefix)
+        name = await self.room_name(room, fetch_name)
+        room_values = {'主播名': name, '房间号': room}
+        now = time()
+        return render(self.config, key, {
+            **room_values, '前缀': await self.room_prefix(room, name),
+            '房间链接': f'https://live.bilibili.com/{room}', '时间': event_time(now, now),
+            **fields,
+        })
 
     async def send_notification(self, target, text):
         if self.stopping or asyncio.current_task().cancelling():
@@ -247,9 +276,9 @@ class MonitorRuntime:
             key = (target, room)
             if self.live_states.get(key) is current:
                 return
-            action = '开播' if current else '下播'
-            prefix = await self.room_prefix(room)
-            sent = await self.send_notification(target, f'{prefix}{action}了')
+            key_name = 'live_start' if current else 'live_end'
+            text = await self.render_room_message(room, key_name, {})
+            sent = await self.send_notification(target, text)
             if not sent:
                 raise RuntimeError('AstrBot 找不到绑定会话的适配器')
             self.live_states[key] = current
@@ -372,29 +401,26 @@ class MonitorRuntime:
             return
         if kind in {'message', 'DANMU_MSG'}:
             self.received[room] = self.received.get(room, 0) + 1
-        text = label_event(kind, raw, self.rooms[room], self.config)
-        if text and kind in {'message', 'DANMU_MSG'}:
+        event = notification_event(kind, raw, self.rooms[room], self.config)
+        if event and kind in {'message', 'DANMU_MSG'}:
             self.matched[room] = self.matched.get(room, 0) + 1
         target = self.config.get('target_umo', '').strip()
-        if target and text:
-            stream = None
-            if kind in {'LIVE', 'live-start', 'PREPARING', 'live-end'}:
-                stream = (room, kind in {'LIVE', 'live-start'})
+        if target and event:
             try:
-                self.outbox.put_nowait((target, room, text[:700], stream))
+                self.outbox.put_nowait((target, room, *event))
             except asyncio.QueueFull:
                 logger.warning('[Jupiter] 推送积压，跳过房间 %s 的一条通知', room)
 
     async def deliver(self):
         while not self.stopping:
-            target, room, text, stream = await self.outbox.get()
+            target, room, key, fields = await self.outbox.get()
             if not self.stopping and target == self.config.get('target_umo', '').strip():
                 try:
-                    if stream is not None:
-                        await self.announce_live(target, *stream)
+                    if key in {'live_start', 'live_end'}:
+                        await self.announce_live(target, room, key == 'live_start')
                     else:
-                        prefix = await self.room_prefix(room)
-                        if await self.send_notification(target, prefix + text):
+                        text = await self.render_room_message(room, key, fields)
+                        if await self.send_notification(target, text):
                             self.sent[room] = self.sent.get(room, 0) + 1
                         else:
                             logger.warning('[Jupiter] AstrBot 找不到绑定会话的适配器')
