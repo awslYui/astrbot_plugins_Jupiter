@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Jupiter 管理面板</title>
   <link rel="stylesheet" href="style.css">
+  <script src="rules.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -28,6 +29,7 @@
 
     <nav class="tabs" role="tablist" aria-label="管理项目">
       <button type="button" role="tab" id="tab-sources" aria-selected="true" aria-controls="sources" tabindex="0">监听与订阅</button>
+      <button type="button" role="tab" id="tab-rules" aria-selected="false" aria-controls="rules" tabindex="-1">监测规则</button>
       <button type="button" role="tab" id="tab-notifications" aria-selected="false" aria-controls="notifications" tabindex="-1">通知设置</button>
       <button type="button" role="tab" id="tab-connection" aria-selected="false" aria-controls="connection" tabindex="-1">连接与凭证</button>
     </nav>
@@ -63,6 +65,14 @@
           <div class="panel-heading"><h2>订阅源</h2><button type="button" class="outline" id="add-feed">添加订阅源</button></div>
           <div id="feed-rows"></div>
           <p id="feeds-empty" class="empty" hidden>添加 RSS、Atom 或 JSON 订阅地址。</p>
+        </section>
+      </section>
+
+      <section id="rules" role="tabpanel" aria-labelledby="tab-rules" hidden>
+        <section class="panel settings-panel">
+          <div class="panel-heading"><h2>自定义监测规则</h2><button id="rule-add" type="button">添加规则</button></div>
+          <p id="rules-empty" class="empty">添加规则，为不同房间、账号或视频单独选择监测项。</p>
+          <div id="rules-list"></div>
         </section>
       </section>
 

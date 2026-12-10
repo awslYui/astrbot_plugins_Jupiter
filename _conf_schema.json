@@ -42,6 +42,12 @@
       "feed": {"type": "text", "description": "RSS 订阅", "default": ""}
     }
   },
+  "monitor_rules": {
+    "type": "list",
+    "description": "自定义监测规则",
+    "hint": "请在 Jupiter 管理面板的「监测规则」中添加或编辑。",
+    "default": []
+  },
   "target_umo": {
     "type": "string",
     "description": "推送会话",

@@ -254,6 +254,65 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
             123, 'danmaku', {'用户名': '和纯子', 'UID': '45', '正文': '测试'})
         self.assertEqual(text, '测试直播和纯子：测试')
 
+    async def test_room_rule_baseline_threshold_and_title_refresh(self):
+        self.config['monitor_rules'] = [{
+            'id': 'meta1', 'kind': 'room', 'name': '嘉然房间', 'target': '22637261',
+            'fields': ['title', 'attention'], 'delta': 10, 'interval': 120,
+            'template': '{字段} {旧值} → {新值}',
+        }]
+        self.plugin.subscriptions.poll = self.pause_polling
+        await self.owner.initialize()
+        monitor = self.plugin.subscriptions.rule_monitor
+        rule = monitor.rules[0]
+        join = 'https://live.bilibili.com/22637261'
+        fetch = AsyncMock(side_effect=[
+            ({'title': '旧标题', 'attention': 100}, join),
+            ({'title': '新标题', 'attention': 105}, join),
+            ({'title': '新标题', 'attention': 111}, join),
+            ({'title': '新标题', 'attention': 111}, join),
+        ])
+        with patch.dict(monitor.check.__func__.__globals__, fetch_snapshot=fetch):
+            await monitor.check(None, None, Event.unified_msg_origin, rule)
+            self.assertFalse(self.context.sent)
+            self.plugin.subscriptions.state = json.loads(self.plugin.subscriptions.state_path.read_text(encoding='utf-8'))
+            for _ in range(3):
+                await monitor.check(None, None, Event.unified_msg_origin, rule)
+        self.assertEqual([message for _, message in self.context.sent], ['标题 旧标题 → 新标题', '房间关注数 100 → 111'])
+        self.plugin.rooms[22637261] = set()
+        monitor.next_due['meta1'] = float('inf')
+        self.plugin.handle_event(22637261, 'room-name-update', {})
+        self.assertTrue(monitor.wakeup.is_set())
+        self.assertLess(monitor.next_due['meta1'], float('inf'))
+
+    async def test_event_rules_filter_room_uid_keyword_and_cooldown(self):
+        self.config.update(rooms=['123', '456'], extra_uids=['45'])
+        rules = [{
+            'id': 'danmu1', 'name': '关键词', 'kind': 'event', 'target': '123',
+            'event': 'danmaku', 'scope': 'custom', 'uids': ['99'], 'keyword': 'hello',
+            'cooldown': 30, 'template': '{用户名}：{正文}',
+        }]
+        invalid = await self.web_save({'monitor_rules': [{**rules[0], 'target': '789'}]})
+        self.assertEqual(invalid['status'], 'error')
+        with patch.object(RUNTIME.MonitorRuntime, 'watch_room', self.standby_room):
+            response = await self.web_save({'monitor_rules': rules})
+        self.assertEqual(response['status'], 'ok')
+        runtime = self.owner.runtime
+        matching = {'uid': 99, 'username': '测试用户', 'message': 'Hello there'}
+        runtime.handle_event(456, 'message', matching)
+        runtime.handle_event(123, 'message', {**matching, 'uid': 0})
+        runtime.handle_event(123, 'message', {**matching, 'message': '不匹配'})
+        runtime.handle_event(123, 'message', matching)
+        runtime.handle_event(123, 'message', matching)
+        async with asyncio.timeout(1):
+            while not self.context.sent:
+                await asyncio.sleep(0.01)
+        self.assertEqual([message for _, message in self.context.sent], ['测试用户：Hello there'])
+        self.assertTrue(runtime.outbox.empty())
+        self.assertEqual(runtime.rule_status['danmu1'], '已发送')
+
+    async def standby_room(self, room):
+        await asyncio.Future()
+
     async def test_comment_changes_baseline_deduplication_and_retry(self):
         self.config.update(extra_uids=['45'], notify_own_comments=True, notify_pinned_comments=True)
         monitor = self.plugin.subscriptions

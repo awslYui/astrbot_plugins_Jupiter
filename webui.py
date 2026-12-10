@@ -12,9 +12,10 @@ from .runtime import room_config, room_name_config, tracking_settings
 from .subscriptions import sources_from_config
 from .comments import COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
 from .templates import template_metadata, validate_templates
+from .monitor_rules import normalized_rules, rule_catalog
 
 
-VERSION = '0.6.0'
+VERSION = '0.7.0'
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
 SECRET_FIELDS = ('bridge_token', 'bili_sessdata', 'bili_buvid3')
 SCHEMA = json.loads((Path(__file__).parent / '_conf_schema.json').read_text(encoding='utf-8'))
@@ -34,7 +35,10 @@ def validated_config(config, settings):
         field = SCHEMA[key]
         if key in SECRET_FIELDS and value is None:
             value = ''
-        if key == 'message_templates':
+        if key == 'monitor_rules':
+            if not isinstance(value, list):
+                raise ValueError('监测规则需要填写列表')
+        elif key == 'message_templates':
             value = validate_templates(value)
         elif field['type'] == 'list':
             if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
@@ -64,6 +68,7 @@ def validated_config(config, settings):
     if updated['gift_min_yuan'] < 0:
         raise ValueError('礼物通知金额应大于或等于 0')
     updated['rooms'], updated['extra_uids'] = tracking_settings(updated['rooms'], updated['extra_uids'])
+    updated['monitor_rules'] = normalized_rules(updated.get('monitor_rules', []), updated['rooms'])
     room_name_config(updated.get('room_names', []))
     sources_from_config(updated)
     bridge = URL(updated['bridge_url'])
@@ -104,7 +109,9 @@ class PluginWebUI:
                 'sent': runtime.sent.get(room_id, 0),
             })
         sources = [{'name': label, 'status': runtime.subscriptions.status.get(label, '等待首次检查')} for _, _, label in runtime.subscriptions.sources]
-        warnings = [value for value in (runtime.errors, runtime.subscriptions.problem, runtime.migration_status) if value]
+        warnings = list(dict.fromkeys(value for value in (
+            runtime.errors, runtime.subscriptions.problem, runtime.migration_status, runtime.rule_error,
+        ) if value))
         if rooms and not settings['extra_uids']:
             warnings.append('尚未配置关注 UID，收到的普通弹幕不会转发')
         if not settings['extra_uids'] and any(settings[field] for field in ('notify_room_entry', 'notify_own_comments', 'notify_pinned_comments')):
@@ -112,6 +119,8 @@ class PluginWebUI:
         return {
             'version': VERSION, 'revision': revision(config), 'settings': settings,
             'message_templates': template_metadata(),
+            'rule_catalog': rule_catalog(),
+            'rule_status': {**runtime.subscriptions.rule_monitor.status, **runtime.rule_status},
             'secrets_configured': {key: bool(config.get(key)) for key in SECRET_FIELDS},
             'running': runtime.initialized and not runtime.stopping and not self.plugin.closing,
             'rooms': rooms, 'sources': sources, 'warnings': warnings,

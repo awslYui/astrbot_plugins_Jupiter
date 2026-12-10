@@ -66,21 +66,23 @@ def substitute(template, values):
     return TOKEN.sub(lambda match: str(values.get(match[1], match[0])), template)
 
 
+def validate_template(template, fields, name):
+    if not isinstance(template, str) or len(template) > MAX_TEMPLATE_LENGTH:
+        raise ValueError(f'{name}模板需要填写 2000 字以内的文本')
+    invalid = set(TOKEN.findall(template)) - set(fields)
+    if invalid:
+        names = '、'.join(f'{{{field}}}' for field in sorted(invalid))
+        raise ValueError(f'{name}模板不支持变量 {names}')
+    return template if template.strip() else ''
+
+
 def validate_templates(templates):
     if not isinstance(templates, dict) or templates.keys() - TEMPLATES.keys():
         raise ValueError('推送模板包含无法识别的消息类型')
-    result = {}
-    for key, template in templates.items():
-        name = TEMPLATES[key].name
-        if not isinstance(template, str) or len(template) > MAX_TEMPLATE_LENGTH:
-            raise ValueError(f'{name}模板需要填写 2000 字以内的文本')
-        invalid = set(TOKEN.findall(template)) - template_fields(key)
-        if invalid:
-            names = '、'.join(f'{{{field}}}' for field in sorted(invalid))
-            raise ValueError(f'{name}模板不支持变量 {names}')
-        if template.strip():
-            result[key] = template
-    return result
+    return {
+        key: value for key, template in templates.items()
+        if (value := validate_template(template, template_fields(key), TEMPLATES[key].name))
+    }
 
 
 def configured_template(config, key):

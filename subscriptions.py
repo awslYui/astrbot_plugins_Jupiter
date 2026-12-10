@@ -13,6 +13,7 @@ import feedparser
 from .lifecycle import consume_task
 from .comments import CommentMonitor, COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
 from .templates import render
+from .monitor_rules import RuleMonitor, normalized_rules
 
 
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
@@ -148,6 +149,8 @@ class SubscriptionMonitor:
         self.live_check_task = None
         self.comment_task = None
         self.comment_check_task = None
+        self.rule_task = None
+        self.rule_monitor = RuleMonitor(config, self.send, lambda: self.state, self.save_state)
         self.comments = CommentMonitor(config, self.send, self.save_state)
         self.stopping = False
         self.session = None
@@ -157,7 +160,13 @@ class SubscriptionMonitor:
             return
         try:
             self.sources = sources_from_config(self.config)
-            if not self.sources:
+            try:
+                rules = normalized_rules(self.config.get('monitor_rules', []), self.config.get('rooms', []))
+            except ValueError as error:
+                self.problem = str(error)
+                rules = []
+            self.rule_monitor.initialize(rules)
+            if not self.sources and not self.rule_monitor.rules:
                 return
             self.state_path = StarTools.get_data_dir(PLUGIN_NAME) / 'subscription_state.json'
             self.state = json.loads(self.state_path.read_text(encoding='utf-8')) if self.state_path.exists() else {}
@@ -172,7 +181,7 @@ class SubscriptionMonitor:
     def stop(self):
         self.stopping = True
         tasks = {self.task, self.check_task, self.live_task, self.live_check_task,
-                 self.comment_task, self.comment_check_task} - {None, asyncio.current_task()}
+                 self.comment_task, self.comment_check_task, self.rule_task} - {None, asyncio.current_task()}
         for task in tasks:
             task.cancel()
         if self.session is not None:
@@ -253,6 +262,9 @@ class SubscriptionMonitor:
         )
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
             self.session = session
+            if self.rule_monitor.rules:
+                self.rule_task = asyncio.create_task(self.rule_monitor.poll(session, credential))
+                self.rule_task.add_done_callback(consume_task)
             for group in ('live', 'comment'):
                 if any(kind == group for kind, _, _ in self.sources):
                     task = asyncio.create_task(self.poll_sources(session, credential, group, f'{group}_check_task'))
@@ -261,7 +273,7 @@ class SubscriptionMonitor:
             try:
                 await self.poll_sources(session, credential, 'other', 'check_task')
             finally:
-                for task in (self.live_task, self.comment_task):
+                for task in (self.live_task, self.comment_task, self.rule_task):
                     if task is not None:
                         task.cancel()
 

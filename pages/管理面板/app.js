@@ -17,6 +17,7 @@
   let templateDraft = {};
   const templateToken = /\{([a-zA-Z0-9_\u4e00-\u9fff]+)\}/g;
   const clearSecrets = new Set();
+  const rules = window.jupiterRules(markDirty);
 
   function message(text, kind = '') {
     $('message').textContent = text;
@@ -180,7 +181,8 @@
   }
 
   function renderStatus(snapshot) {
-    const configured = snapshot.rooms.length > 0 || snapshot.sources.length > 0;
+    const configured = snapshot.rooms.length > 0 || snapshot.sources.length > 0
+      || (Array.isArray(snapshot.settings.monitor_rules) && snapshot.settings.monitor_rules.some((rule) => rule?.enabled));
     $('running-label').textContent = !configured ? '待配置' : snapshot.running ? '运行中' : '已停止';
     $('running-dot').className = `dot ${snapshot.running && configured ? 'green' : 'amber'}`;
     $('binding-label').textContent = snapshot.settings.target_umo ? '已绑定推送会话' : '尚未绑定推送会话';
@@ -218,6 +220,7 @@
     $('runtime-warnings').textContent = snapshot.warnings.join('\n');
     $('runtime-warnings').hidden = !snapshot.warnings.length;
     if (!busy) $('test-send').disabled = !snapshot.settings.target_umo;
+    rules.status(snapshot.rule_status);
     renderPreview();
   }
 
@@ -234,6 +237,7 @@
     [...textFields, ...numberFields].forEach((field) => { $(field).value = settings[field]; });
     switchFields.forEach((field) => { $(field).checked = settings[field]; });
     templateDraft = { ...settings.message_templates };
+    rules.load(snapshot.rule_catalog, settings.monitor_rules);
     const select = $('template-type');
     const previous = select.value;
     select.replaceChildren(...Object.entries(snapshot.message_templates).map(([key, spec]) => new Option(spec.name, key)));
@@ -267,6 +271,7 @@
   function collectSettings() {
     const settings = {};
     settings.message_templates = { ...templateDraft };
+    settings.monitor_rules = rules.collect();
     settings.room_names = [];
     settings.rooms = Array.from(document.querySelectorAll('#room-rows tr')).flatMap((row) => {
       const room = row.querySelector('[data-room]').value.trim();

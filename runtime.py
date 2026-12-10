@@ -1,6 +1,6 @@
 import asyncio
 import json
-from time import time
+from time import monotonic, time
 from weakref import WeakSet
 
 import aiohttp
@@ -15,6 +15,8 @@ from .migration import import_legacy_eop
 from .subscriptions import SubscriptionMonitor
 from .activity_time import event_time
 from .templates import DEFAULT_PREFIX, TOKEN, configured_template, render, substitute
+from .monitor_rules import DEFAULTS as RULE_DEFAULTS, EVENTS, ROOM_CHANGE_EVENTS, normalized_rules, rule_message
+from .live_signals import live_signal
 
 
 def positive_id(value):
@@ -80,22 +82,22 @@ def notification_event(kind, raw, watched, options):
                 return None
             action, name, stamp = data.get('msg_type'), data.get('uname'), data.get('timestamp')
         uid = positive_id(data.get('uid'))
-        if not isinstance(action, bool) and str(action) == '1' and uid in watched:
-            name = name.strip()[:80] if isinstance(name, str) and name.strip() else str(uid)
-            return 'room_entry', {'用户名': name, 'UID': uid, '时间': event_time(stamp, time())}
+        if not isinstance(action, bool) and str(action) == '1' and (watched is None or uid in watched):
+            name = name.strip()[:80] if isinstance(name, str) and name.strip() else str(uid or '观众')
+            return 'room_entry', {'用户名': name, 'UID': uid or 0, '时间': event_time(stamp, time())}
         return None
     if kind == 'DANMU_MSG':
         info = raw.get('info', [])
         if isinstance(info, list) and len(info) >= 3 and isinstance(info[2], list) and len(info[2]) >= 2:
             uid, name = info[2][:2]
-            if positive_id(uid) in watched and isinstance(info[1], str) and info[1].strip():
+            if (watched is None or positive_id(uid) in watched) and isinstance(info[1], str) and info[1].strip():
                 header = info[0]
                 stamp = header[4] if isinstance(header, list) and len(header) > 4 else None
                 return 'danmaku', {'用户名': str(name)[:100], 'UID': uid, '正文': info[1][:700],
                                   '时间': event_time(stamp, time())}
-    if kind == 'message' and positive_id(raw.get('uid')) in watched:
+    if kind == 'message' and (watched is None or positive_id(raw.get('uid')) in watched):
         if isinstance(raw.get('message'), str) and raw['message'].strip():
-            return 'danmaku', {'用户名': str(raw.get('username') or raw['uid'])[:100], 'UID': raw['uid'],
+            return 'danmaku', {'用户名': str(raw.get('username') or raw.get('uid') or '观众')[:100], 'UID': raw.get('uid', 0),
                               '正文': raw['message'][:700], '时间': event_time(raw.get('timestampNormalized'), time())}
     if kind in {'LIVE', 'live-start', 'PREPARING', 'live-end'} and options.get('notify_stream'):
         return ('live_start' if kind in {'LIVE', 'live-start'} else 'live_end'), {}
@@ -126,6 +128,10 @@ class MonitorRuntime:
     def __init__(self, context, config):
         self.context = context
         self.config = config
+        self.rule_error = ''
+        self.event_rules = []
+        self.rule_status = {}
+        self.rule_last_sent = {}
         self.tasks = set()
         self.cleanup_tasks = set()
         self.closed_clients = WeakSet()
@@ -178,6 +184,11 @@ class MonitorRuntime:
         except (ValueError, OSError) as error:
             self.errors = str(error)
             logger.warning('[Jupiter] %s', self.errors)
+        try:
+            rules = normalized_rules(self.config.get('monitor_rules', []), self.config.get('rooms', []))
+            self.event_rules = [rule for rule in rules if rule['enabled'] and rule['kind'] == 'event']
+        except ValueError as error:
+            self.rule_error = str(error)
         await self.subscriptions.initialize()
         if self.errors:
             return
@@ -405,18 +416,58 @@ class MonitorRuntime:
         if event and kind in {'message', 'DANMU_MSG'}:
             self.matched[room] = self.matched.get(room, 0) + 1
         target = self.config.get('target_umo', '').strip()
+        if kind in ROOM_CHANGE_EVENTS:
+            self.subscriptions.rule_monitor.room_changed(room, self.room_aliases.get(room, room))
         if target and event:
             try:
                 self.outbox.put_nowait((target, room, *event))
             except asyncio.QueueFull:
                 logger.warning('[Jupiter] 推送积压，跳过房间 %s 的一条通知', room)
+        if target and self.event_rules:
+            self.match_event_rules(target, room, kind, raw)
+
+    def match_event_rules(self, target, room, kind, raw):
+        event = notification_event(kind, raw, None, {
+            'notify_room_entry': True, 'notify_stream': True, 'notify_superchat': True, 'gift_min_yuan': 0,
+        })
+        signal = live_signal(kind, raw, event)
+        if not signal:
+            return
+        key, uid, name, body, price, stamp = signal
+        now = monotonic()
+        for rule in self.event_rules:
+            if rule['event'] != key or (rule['target'] and rule['target'] != str(room)):
+                continue
+            if rule['scope'] == 'followed' and uid not in self.rooms[room]:
+                continue
+            if rule['scope'] == 'custom' and str(uid) not in rule['uids']:
+                continue
+            if price < rule['min_amount'] or rule['keyword'].casefold() not in body.casefold():
+                continue
+            identifier = rule['id']
+            if now - self.rule_last_sent.get(identifier, -1e9) < rule['cooldown']:
+                continue
+            values = {'规则名': rule['name'], '对象': str(room), '房间号': str(room),
+                      '链接': f'https://live.bilibili.com/{room}', '时间': stamp, '事件': EVENTS[key],
+                      '用户名': name, 'UID': uid or '', '正文': body, '金额': f'{price:g}'}
+            text = rule_message(rule, values, RULE_DEFAULTS['event'])
+            try:
+                self.outbox.put_nowait((target, room, 'rule', (identifier, text)))
+            except asyncio.QueueFull:
+                self.rule_status[identifier] = '推送队列已满'
+            else:
+                self.rule_last_sent[identifier] = now
+                self.rule_status[identifier] = '已匹配，等待发送'
 
     async def deliver(self):
         while not self.stopping:
             target, room, key, fields = await self.outbox.get()
             if not self.stopping and target == self.config.get('target_umo', '').strip():
                 try:
-                    if key in {'live_start', 'live_end'}:
+                    if key == 'rule':
+                        identifier, text = fields
+                        self.rule_status[identifier] = ('已发送' if await self.send_notification(target, text) else '发送失败')
+                    elif key in {'live_start', 'live_end'}:
                         await self.announce_live(target, room, key == 'live_start')
                     else:
                         text = await self.render_room_message(room, key, fields)
@@ -425,6 +476,8 @@ class MonitorRuntime:
                         else:
                             logger.warning('[Jupiter] AstrBot 找不到绑定会话的适配器')
                 except Exception as error:
+                    if key == 'rule':
+                        self.rule_status[fields[0]] = '发送失败'
                     logger.warning('[Jupiter] QQ 通知发送失败 (%s)', type(error).__name__)
                 await asyncio.sleep(1)
 

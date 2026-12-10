@@ -100,6 +100,18 @@ label { display: inline-block; font-size: 15px; font-weight: 600; line-height: 1
 .template-variables { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
 .template-variables button, #template-reset { min-height: 36px; padding: 4px 10px; }
 #template-warning { color: var(--amber); }
+.rule-card { border: 1px solid var(--border); border-radius: 8px; margin-top: 12px; }
+.rule-card > summary { padding: 14px 16px; cursor: pointer; overflow-wrap: anywhere; }
+.rule-status { font-size: 13px; color: var(--muted); margin-left: 12px; }
+.rule-form { padding: 0 16px 16px; }
+.rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 16px; }
+.rule-label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rule-label select { width: 100%; min-width: 0; padding: 8px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.rule-fields { min-width: 0; margin-top: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 6px; display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.rule-fields .rule-label { flex-direction: row-reverse; align-items: center; }
+.rule-warning { color: var(--amber); }
+.rule-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+@media (max-width: 600px) { .rule-grid { grid-template-columns: minmax(0, 1fr); } }
 #unsaved-state { color: var(--amber); font-size: 13px; }
 .extra-users { display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: start; gap: 16px; border-top: 1px solid var(--border); margin-top: 24px; padding-top: 22px; }
 .extra-users > label { padding-top: 9px; }
