@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 from html.parser import HTMLParser
 import json
+from time import time
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -13,6 +14,7 @@ import feedparser
 from .lifecycle import consume_task
 from .comments import CommentMonitor, COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
 from .diary import DiaryMonitor, TOPIC_ID, TOPIC_NAME, details
+from .diary_activity import activity_report, from_previous_version
 from .templates import render
 from .monitor_rules import RuleMonitor, normalized_rules
 
@@ -161,7 +163,7 @@ class SubscriptionMonitor:
         self.diary_task = None
         self.diary_check_task = None
         self.diary_test_task = None
-        self.diary = DiaryMonitor(config, self.send, self.save_state)
+        self.diary = DiaryMonitor(config, self.send, self.save_state, self.record_activity)
         self.rule_task = None
         self.rule_monitor = RuleMonitor(config, self.send, lambda: self.state, self.save_state)
         self.comments = CommentMonitor(config, self.send, self.save_state)
@@ -185,6 +187,11 @@ class SubscriptionMonitor:
                 raise ValueError('订阅状态文件格式异常')
             target = self.config.get('target_umo', '').strip()
             diary_key = source_key(target, 'diary', TOPIC_ID)
+            last_key = source_key(target, 'diary_last', TOPIC_ID)
+            if self.state.get(diary_key) and last_key not in self.state:
+                previous = from_previous_version(self.state[diary_key], int(time()))
+                if previous:
+                    self.save_state(last_key, previous)
             if self.state.get(diary_key) and not any(kind == 'diary' for kind, _, _ in self.sources):
                 self.save_state(diary_key, None)
         except (ValueError, OSError) as error:
@@ -193,6 +200,19 @@ class SubscriptionMonitor:
             return
         if self.sources or self.rule_monitor.rules:
             self.task = asyncio.create_task(self.poll())
+
+    def record_activity(self, target, update, *args):
+        # Read the latest persisted state on each observation. A manual scan
+        # and a scheduled poll can finish in either order.
+        key = source_key(target, 'diary_last', TOPIC_ID)
+        current = self.state.get(key, {})
+        updated = update(current, *args)
+        if updated is not current:
+            self.save_state(key, updated)
+
+    def diary_last(self, target):
+        key = source_key(target, 'diary_last', TOPIC_ID)
+        return activity_report(self.state.get(key, {}), int(time()))
 
     def diary_details(self, target, page):
         return details(self.state.get(source_key(target, 'diary', TOPIC_ID)) or {}, page)
@@ -295,7 +315,7 @@ class SubscriptionMonitor:
 
     async def run_diary_test(self, target):
         try:
-            report = await self.diary.test_report(self.credential())
+            report = await self.diary.test_report(self.credential(), target)
         except Exception as error:
             if self.comments.rate_limited(error):
                 report = '【手帐检测】B 站限制了话题请求，请稍后再试。'

@@ -48,6 +48,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.reactions = AsyncMock(return_value={'items': [{'mid': str(UID), 'action': '赞了'}]})
         self.replies = AsyncMock(return_value={'replies': []})
         self.enterContext(patch.dict(DIARY, time=lambda: self.clock))
+        self.enterContext(patch.object(fixture.SUBSCRIPTIONS, 'time', lambda: self.clock))
         self.enterContext(patch.object(DIARY['topic'].Topic, 'get_cards', self.cards))
         self.enterContext(patch.object(DIARY['dynamic'].Dynamic, 'get_reaction', self.reactions))
         self.enterContext(patch.object(DIARY['comment'], 'get_comments_lazy', self.replies))
@@ -199,10 +200,10 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(monitor.diary_check_task.cancelled())
 
     async def test_union_paginates_until_both_count_and_time_are_covered(self):
-        cutoff = self.clock - 86400
-        for recent, expected in ((0, 100), (73, 100), (100, 100), (137, 137)):
+        cutoff = self.clock - 72 * 3600
+        for recent, expected in ((0, 200), (175, 200), (200, 200), (237, 237)):
             with self.subTest(recent=recent):
-                rows = [card(i, cutoff + recent - i, likes=0, comments=0) for i in range(1, 161)]
+                rows = [card(i, cutoff + recent - i, likes=0, comments=0) for i in range(1, 261)]
                 # An old pinned card and a repeated card cannot fill the quota.
                 rows = [card(999, cutoff - 10000), rows[0], *rows]
                 pages = [{'topic_card_list': {'items': rows[i:i + 20], 'offset': str(i + 20),
@@ -231,7 +232,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_manual_reads_all_posts_and_never_changes_delivery_state(self):
         self.config.update(bili_sessdata='test', notify_diary_likes=False, notify_diary_comments=False)
-        before = self.monitor.state_path.read_bytes()
+        key = fixture.SUBSCRIPTIONS.source_key(TARGET, 'diary', 36443)
+        before = json.loads(self.monitor.state_path.read_text())[key]
         self.cards.return_value = page(*(card(i, START - 1000) for i in range(1, 26)))
         self.replies.return_value = {'replies': [{**reply(50), 'ctime': START - 5}]}
         event = fixture.Event()
@@ -244,7 +246,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         await task
         self.assertEqual(self.reactions.await_count, 25)
         self.assertEqual(self.replies.await_count, 25)
-        self.assertEqual(self.monitor.state_path.read_bytes(), before)
+        self.assertEqual(json.loads(self.monitor.state_path.read_text())[key], before)
         self.assertEqual(len(self.context.sent), 1)
         target, text = self.context.sent[0]
         self.assertEqual(target, TARGET)
@@ -254,15 +256,15 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text.count('https://'), 5)
         self.assertNotIn('/jupiter_diary', text)
 
-    async def test_manual_coverage_above_100_and_auto_not_suppressed(self):
+    async def test_manual_coverage_above_200_and_auto_not_suppressed(self):
         self.config['bili_sessdata'] = 'test'
-        rows = [card(i, likes=0, comments=0) for i in range(1000, 1100)]
+        rows = [card(i, likes=0, comments=0) for i in range(1000, 1200)]
         rows.append(card(123, comments=0))
-        pages = [{'topic_card_list': {'items': rows[i:i + 20], 'offset': str(i + 20), 'has_more': i < 100}}
-                 for i in range(0, 101, 20)]
+        pages = [{'topic_card_list': {'items': rows[i:i + 20], 'offset': str(i + 20), 'has_more': i < 200}}
+                 for i in range(0, 201, 20)]
         self.cards.side_effect = pages * 2
         await self.monitor.run_diary_test(TARGET)
-        self.assertIn('范围 101 条', self.context.sent[0][1])
+        self.assertIn('范围 201 条', self.context.sent[0][1])
         self.assertIn('作者123', self.context.sent[0][1])
         await self.check()
         self.assertEqual(len(self.context.sent), 2)
@@ -304,3 +306,96 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         await self.plugin.terminate()
         self.assertTrue(self.monitor.diary_test_task.cancelled())
         self.assertFalse(self.context.sent)
+
+    async def last(self):
+        messages = [msg async for msg in self.owner.diary_last(fixture.Event())]
+        self.assertEqual(len(messages), 1)
+        return messages[0]
+
+    async def test_last_no_network_empty_and_session_isolation(self):
+        before = self.cards.await_count
+        self.assertIn('暂无记录', await self.last())
+        self.assertEqual(self.cards.await_count, before)
+        self.cards.return_value = page(card(1, comments=0))
+        await self.check()
+        self.assertIn('距上次点赞', await self.last())
+        event = fixture.Event()
+        event.unified_msg_origin = 'other'
+        self.assertIn('绑定', [msg async for msg in self.owner.diary_last(event)][0])
+        self.assertIn('暂无记录', self.monitor.diary_last('other'))
+
+    async def test_72h_includes_old_137th_and_more_than_200(self):
+        # All 210 posts are >24h but <72h old. Include interactions at ranks
+        # 137 and 210 to distinguish the time rule from the minimum count.
+        rows = [card(i, START - 2 * 86400 - i, likes=int(i in (137, 210)), comments=0)
+                for i in range(1, 211)]
+        pages = [{'topic_card_list': {'items': rows[i:i + 20], 'offset': str(i + 20),
+                                      'has_more': i + 20 < len(rows)}} for i in range(0, len(rows), 20)]
+        self.cards.side_effect = pages * 2
+        self.config['bili_sessdata'] = 'test'
+        await self.check()
+        self.assertFalse(self.context.sent)
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('近 72 小时 210 条', self.context.sent[0][1])
+        self.assertIn('作者137', self.context.sent[0][1])
+        self.assertIn('作者210', self.context.sent[0][1])
+
+    async def test_initial_and_repeated_manual_records_do_not_reset_or_notify(self):
+        self.config['bili_sessdata'] = 'test'
+        self.cards.return_value = page(card(44, START - 86400))
+        self.replies.return_value = {'replies': [{**reply(10), 'ctime': START - 20},
+                                                 {**reply(20), 'ctime': START - 80}]}
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('距上次评论或回复：50秒', await self.last())
+        self.assertIn('距上次点赞（估算）：0秒 ～ 1天0小时0分', await self.last())
+        self.clock += 120
+        await self.monitor.run_diary_test(TARGET)
+        await self.check()
+        self.assertEqual(len(self.context.sent), 2)  # only the two manual summaries
+        self.assertIn('距上次点赞（估算）：2分0秒 ～', await self.last())
+        self.assertIn('距上次评论或回复：2分50秒', await self.last())
+        self.clock += 5 * 86400
+        self.cards.return_value = page()
+        await self.check()
+        self.reload()
+        self.assertIn('距上次点赞（估算）：5天', await self.last())
+        self.assertIn('距上次评论或回复：5天', await self.last())
+
+    async def test_latest_comment_by_time_failed_delivery_and_like_bounds(self):
+        self.cards.return_value = page(card(500, START - 1))
+        self.replies.return_value = {'replies': [{**reply(40), 'ctime': START + 10},
+                                                 {**reply(41), 'ctime': START + 2}]}
+        self.context.fail = True
+        with self.assertRaises(RuntimeError):
+            await self.check()
+        self.reload()
+        self.clock += 10
+        report = await self.last()
+        self.assertIn('距上次点赞（估算）：10秒 ～ 40秒', report)
+        self.assertIn('距上次评论或回复：30秒', report)
+        self.assertIn('距最近一次已记录互动：10秒 ～ 30秒', report)
+        self.context.fail = False
+        self.clock += 120
+        self.cards.return_value = page(card(500, START - 1, comments=2))
+        self.replies.return_value = {'replies': [dict(reply(42), ctime=self.clock - 6, root=7)]}
+        await self.check()
+        self.assertIn('距最近一次已记录互动：6秒', await self.last())
+        self.assertTrue(self.context.sent)
+        self.assertNotIn('留言42', self.context.sent[0][1])
+
+    async def test_migrate_existing_like_and_comment_before_history_expires(self):
+        key = fixture.SUBSCRIPTIONS.source_key(TARGET, 'diary', 36443)
+        self.monitor.save_state(key, {
+            'since': {'like': START, 'comment': START},
+            'posts': {'100': {'published': START, 'liked': True, 'like_checked': START + 5}},
+            'pending': [{'kind': 'comment', 'at': START + 15, 'fields': {
+                '评论时间': DIARY['event_time'](START + 4, START)}}], 'history': [],
+        })
+        await self.plugin.terminate()
+        replacement = fixture.PLUGIN.Jupiter(self.context, self.config)
+        self.addAsyncCleanup(replacement.terminate)
+        replacement.runtime.subscriptions.poll = self.pause
+        await replacement.initialize()
+        report = replacement.runtime.subscriptions.diary_last(TARGET)
+        self.assertIn('距上次点赞（估算）：25秒 ～ 30秒', report)
+        self.assertIn('距上次评论或回复：26秒', report)

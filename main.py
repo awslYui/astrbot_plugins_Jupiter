@@ -76,6 +76,15 @@ class Jupiter(Star):
             return
         yield event.plain_result(self.runtime.subscriptions.start_diary_test(target))
 
+    @filter.command('jupiter_diary_last')
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def diary_last(self, event: AstrMessageEvent):
+        target = self.config.get('target_umo', '').strip()
+        if not target or event.unified_msg_origin != target:
+            yield event.plain_result('请在 Jupiter 绑定的会话中查询上次手帐互动。')
+            return
+        yield event.plain_result(self.runtime.subscriptions.diary_last(target))
+
     @filter.command('jupiter_diary')
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def diary(self, event: AstrMessageEvent, page: int = 1):

@@ -8,14 +8,14 @@ from bilibili_api import comment, dynamic, topic
 
 from .activity_time import event_time
 from .comments import CommentMonitor, dynamic_title, mapping, number, reply_body, reply_id
+from .diary_activity import MIN_POSTS, WINDOW, observe_comment, observe_like
 from .templates import render
 
 
 TOPIC_ID = 36443
 TOPIC_NAME = '嘉心糖的手帐本'
 DIANA_UID = 672328094
-WINDOW = 24 * 3600
-MIN_POSTS = 100
+HISTORY_TTL = 24 * 3600
 REQUEST_TIMEOUT = 45
 REFRESH = 3600
 DIGEST_INTERVAL = 600
@@ -99,11 +99,14 @@ async def liked(post, credential):
             if number(row.get('mid')) == DIANA_UID and row.get('action') in {'赞了', '点赞了'}:
                 return True
         cursor = page.get('offset')
-        if not page.get('has_more') or not cursor or cursor == offset:
+        if not page.get('has_more'):
+            return False
+        if not cursor or cursor == offset:
             break
         offset = cursor
         await asyncio.sleep(1)
-    return False
+    # A partial list cannot establish the lower bound for a later like.
+    return None
 
 
 async def comments_by_diana(post, credential):
@@ -168,7 +171,7 @@ def summary_lines(events):
 
 
 def details(state, page):
-    events = [event for event in reversed(state.get('history', [])) if event['at'] > time() - WINDOW]
+    events = [event for event in reversed(state.get('history', [])) if event['at'] > time() - HISTORY_TTL]
     if not events:
         return '最近 24 小时暂无已推送的手帐互动。'
     pages = (len(events) + 2) // 3
@@ -186,29 +189,37 @@ def details(state, page):
 
 
 class DiaryMonitor:
-    def __init__(self, config, send, save_state):
+    def __init__(self, config, send, save_state, record_activity):
         self.config = config
         self.send = send
         self.save_state = save_state
+        self.record_activity = record_activity
         self.detail_lock = asyncio.Lock()
         self.progress = ''
 
-    async def collect(self, post, kind, record, credential, pending, since=0):
+    async def collect(self, target, post, kind, record, credential, pending, since=0):
         # Manual and automatic checks share the same paced detail requests,
         # but never share the mutable record or delivery queue.
         async with self.detail_lock:
             await asyncio.sleep(1)
+            started = int(time())
             request = liked if kind == 'like' else comments_by_diana
             result = await asyncio.wait_for(request(post, credential), REQUEST_TIMEOUT)
         if kind == 'like':
+            if result is False:
+                record['like_absent'] = started
             if result:
+                stamp = int(time())
+                earliest = max(post.published, record.get('like_absent', 0))
+                self.record_activity(target, observe_like, post.id, earliest, stamp)
                 # Reactions carry no timestamp. An existing like on an old
                 # post is the baseline on the first successful read.
                 if post.published > since or 'like' in record:
-                    stamp = int(time())
                     pending.append({'kind': kind, 'at': stamp, 'fields': post.fields(stamp)})
                 record['liked'] = True
             return
+        if result:
+            self.record_activity(target, observe_comment, max(number(row['ctime']) for row in result), int(time()))
         for reply in result:
             seen = record.setdefault('seen', [])
             if number(reply['ctime']) <= since or reply_id(reply) in seen:
@@ -222,7 +233,7 @@ class DiaryMonitor:
             pending.append({'kind': kind, 'at': stamp, 'fields': fields})
             seen.append(reply_id(reply))
 
-    async def test_report(self, credential):
+    async def test_report(self, credential, target):
         cutoff = int(time()) - WINDOW
         posts = await latest_posts(credential, cutoff)
         if not posts:
@@ -239,7 +250,7 @@ class DiaryMonitor:
                     continue
                 if post.count(kind) != 0:
                     try:
-                        await self.collect(post, kind, {}, credential, events)
+                        await self.collect(target, post, kind, {}, credential, events)
                     except Exception as error:
                         if CommentMonitor.rate_limited(error):
                             limited = True
@@ -249,7 +260,7 @@ class DiaryMonitor:
             if limited:
                 break
 
-        lines = [f'【手帐检测】范围 {len(posts)} 条，其中近 24 小时 {recent} 条']
+        lines = [f'【手帐检测】范围 {len(posts)} 条，其中近 72 小时 {recent} 条']
         if limited:
             lines.append('B 站限流，已停止本次检测。以下仅含已读到的结果。')
         for kind, label in [('like', '点赞'), ('comment', '评论')]:
@@ -292,7 +303,7 @@ class DiaryMonitor:
                     record.pop(field, None)
         state['since'] = since
         for field in ('history', 'pending'):
-            state[field] = [e for e in state[field] if e['at'] > now - WINDOW and e['kind'] in since]
+            state[field] = [e for e in state[field] if e['at'] > now - HISTORY_TTL and e['kind'] in since]
         cutoff = now - WINDOW
         records = state['posts']
         # Establish the activation time even if Bilibili is unavailable on startup.
@@ -308,7 +319,7 @@ class DiaryMonitor:
         except Exception:
             await self.flush(target, key, state)
             raise
-        # Keep older posts while they are still among the newest 100. A short
+        # Keep older posts while they are still among the newest 200. A short
         # disappearance from the feed should not reset deduplication.
         for identifier, record in list(records.items()):
             if identifier not in posts and record.get('last_seen', record['published']) < cutoff:
@@ -322,6 +333,8 @@ class DiaryMonitor:
                     continue
                 count = post.count(kind)
                 if count == 0:
+                    if kind == 'like':
+                        record['like_absent'] = now
                     record[kind] = 0
                     continue
                 checked = record.get(kind + '_checked', 0)
@@ -337,7 +350,7 @@ class DiaryMonitor:
                 post, record = posts[identifier], records[identifier]
                 record[kind + '_attempt'] = now
                 try:
-                    await self.collect(post, kind, record, credential, state['pending'], since[kind])
+                    await self.collect(target, post, kind, record, credential, state['pending'], since[kind])
                 except UnavailableList:
                     unavailable.add('点赞' if kind == 'like' else '评论')
                     continue
@@ -358,7 +371,7 @@ class DiaryMonitor:
         if errors:
             raise errors[0]
         recent = sum(post.published >= cutoff for post in posts.values())
-        status = [f'检查范围 {len(posts)} 条手帐（近 24 小时 {recent} 条）']
+        status = [f'检查范围 {len(posts)} 条手帐（近 72 小时 {recent} 条）']
         if state['pending']:
             status.append(f"待合并推送 {len(state['pending'])} 条互动")
         if missing_login:
