@@ -241,18 +241,18 @@ class PluginTests(unittest.IsolatedAsyncioTestCase):
         runtime = self.owner.runtime
         runtime.rooms = RUNTIME.room_config(['123'], ['45'])
         runtime.tasks.add(asyncio.create_task(runtime.deliver()))
-        runtime.handle_event(123, 'message', {'uid': 45, 'username': '和纯子', 'message': '测试 {房间号}'})
+        runtime.handle_event(123, 'message', {'uid': 45, 'username': '示例用户', 'message': '测试 {房间号}'})
         async with asyncio.timeout(1):
             while not self.context.sent:
                 await asyncio.sleep(0.01)
-        self.assertEqual(self.context.sent[0][1], '房间 123 · 和纯子\n测试 {房间号}')
+        self.assertEqual(self.context.sent[0][1], '房间 123 · 示例用户\n测试 {房间号}')
         self.assertIsNone(runtime.metadata_session)
         response = await self.web_save({'message_templates': {'danmaku': ''}})
         self.assertEqual(response['status'], 'ok')
         self.assertEqual(response['data']['settings']['message_templates'], {})
         text = await self.owner.runtime.render_room_message(
-            123, 'danmaku', {'用户名': '和纯子', 'UID': '45', '正文': '测试'})
-        self.assertEqual(text, '测试直播和纯子：测试')
+            123, 'danmaku', {'用户名': '示例用户', 'UID': '45', '正文': '测试'})
+        self.assertEqual(text, '测试直播示例用户：测试')
 
     async def test_room_rule_baseline_threshold_and_title_refresh(self):
         self.config['monitor_rules'] = [{

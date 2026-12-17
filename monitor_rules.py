@@ -41,7 +41,7 @@ ROOM_CHANGE_EVENTS = {'ROOM_CHANGE', 'room-name-update', 'CHANGE_ROOM_INFO', 'RO
 BASE_EXAMPLE = {'规则名': '嘉然直播间', '对象': '22637261', '链接': 'https://live.bilibili.com/22637261',
                 '时间': '2026-12-10 20:15:06'}
 CHANGE_EXAMPLE = {**BASE_EXAMPLE, '字段': '标题', '旧值': '今晚直播', '新值': '冬天吃什么', '变化量': ''}
-EVENT_EXAMPLE = {**BASE_EXAMPLE, '事件': '弹幕', '房间号': '22637261', '用户名': '和纯子',
+EVENT_EXAMPLE = {**BASE_EXAMPLE, '事件': '弹幕', '房间号': '22637261', '用户名': '示例用户',
                  'UID': '12345', '正文': '你好！', '金额': '0'}
 UPLOAD_EXAMPLE = {**BASE_EXAMPLE, '对象': '672328094', '作者': '嘉然今天吃什么', '标题': '新视频',
                   '链接': 'https://www.bilibili.com/video/BV1xx411c7mD', '发布时间': '2026-12-10 20:00:00'}
