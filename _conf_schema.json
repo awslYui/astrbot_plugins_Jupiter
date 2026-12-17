@@ -35,6 +35,8 @@
       "live_end": {"type": "text", "description": "下播提醒", "default": ""},
       "superchat": {"type": "text", "description": "醒目留言", "default": ""},
       "gift": {"type": "text", "description": "礼物提醒", "default": ""},
+      "diary_like": {"type": "text", "description": "嘉然点赞手帐", "default": ""},
+      "diary_comment": {"type": "text", "description": "嘉然评论手帐", "default": ""},
       "comment": {"type": "text", "description": "本人评论", "default": ""},
       "pinned": {"type": "text", "description": "置顶评论新增或更换", "default": ""},
       "unpinned": {"type": "text", "description": "置顶评论移除", "default": ""},
@@ -79,6 +81,24 @@
     "type": "bool",
     "description": "关注用户的作品置顶评论变化",
     "default": false
+  },
+  "notify_diary_likes": {
+    "type": "bool",
+    "description": "嘉然点赞手帐提醒",
+    "hint": "需要有效的 B 站 SESSDATA。仅查「嘉心糖的手帐本」启用后新发的动态，每条最多跟踪 24 小时。",
+    "default": false
+  },
+  "notify_diary_comments": {
+    "type": "bool",
+    "description": "嘉然评论手帐提醒",
+    "hint": "检查嘉然在「嘉心糖的手帐本」新动态下的评论及接口附带的楼中楼。与关注 UID 列表无关。",
+    "default": false
+  },
+  "diary_interval_seconds": {
+    "type": "int",
+    "description": "手帐互动轮询间隔（秒）",
+    "hint": "默认 300 秒，最低 120 秒。独立于本人作品评论轮询。",
+    "default": 300
   },
   "comment_interval_seconds": {
     "type": "int",

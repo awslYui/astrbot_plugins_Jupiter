@@ -12,6 +12,7 @@ import feedparser
 
 from .lifecycle import consume_task
 from .comments import CommentMonitor, COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
+from .diary import DiaryMonitor, TOPIC_ID, TOPIC_NAME, details
 from .templates import render
 from .monitor_rules import RuleMonitor, normalized_rules
 
@@ -19,6 +20,7 @@ from .monitor_rules import RuleMonitor, normalized_rules
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
 MAX_FEED_BYTES = 2 * 1024 * 1024
 CHECK_TIMEOUT = 45.0
+INDEPENDENT_GROUPS = ('live', 'comment', 'diary')
 
 
 class PlainText(HTMLParser):
@@ -48,6 +50,10 @@ def web_url(value):
     return ''
 
 
+def source_key(target, kind, value):
+    return hashlib.sha256(json.dumps([target, kind, value]).encode()).hexdigest()
+
+
 def sources_from_config(config):
     sources = []
     for field, kind, label in (('bili_uids', 'dynamic', 'B 站 UID'), ('bili_rooms', 'live', '直播间')):
@@ -64,6 +70,8 @@ def sources_from_config(config):
         uids = {int(value) for uid in config.get('extra_uids', [])
                 if (value := str(uid).strip()).isascii() and value.isdecimal() and 0 < len(value) <= 20 and int(value)}
         sources.extend(('comment', uid, f'作品评论 UID {uid}') for uid in sorted(uids))
+    if config.get('notify_diary_likes') or config.get('notify_diary_comments'):
+        sources.append(('diary', TOPIC_ID, f'{TOPIC_NAME} · 嘉然互动'))
     return sources
 
 
@@ -140,6 +148,7 @@ class SubscriptionMonitor:
         self.send_message = send_message
         self.send_live = send_live
         self.config = config
+        self.state = {}
         self.status = {}
         self.sources = []
         self.problem = ''
@@ -149,6 +158,9 @@ class SubscriptionMonitor:
         self.live_check_task = None
         self.comment_task = None
         self.comment_check_task = None
+        self.diary_task = None
+        self.diary_check_task = None
+        self.diary = DiaryMonitor(config, self.send, self.save_state)
         self.rule_task = None
         self.rule_monitor = RuleMonitor(config, self.send, lambda: self.state, self.save_state)
         self.comments = CommentMonitor(config, self.send, self.save_state)
@@ -166,22 +178,29 @@ class SubscriptionMonitor:
                 self.problem = str(error)
                 rules = []
             self.rule_monitor.initialize(rules)
-            if not self.sources and not self.rule_monitor.rules:
-                return
             self.state_path = StarTools.get_data_dir(PLUGIN_NAME) / 'subscription_state.json'
             self.state = json.loads(self.state_path.read_text(encoding='utf-8')) if self.state_path.exists() else {}
             if not isinstance(self.state, dict):
                 raise ValueError('订阅状态文件格式异常')
+            target = self.config.get('target_umo', '').strip()
+            diary_key = source_key(target, 'diary', TOPIC_ID)
+            if self.state.get(diary_key) and not any(kind == 'diary' for kind, _, _ in self.sources):
+                self.save_state(diary_key, None)
         except (ValueError, OSError) as error:
-            self.problem = f'配置或订阅状态读取失败（{type(error).__name__}）'
+            self.problem = f'配置或订阅状态读写失败（{type(error).__name__}）'
             logger.warning('[Jupiter · 订阅] %s', self.problem)
             return
-        self.task = asyncio.create_task(self.poll())
+        if self.sources or self.rule_monitor.rules:
+            self.task = asyncio.create_task(self.poll())
+
+    def diary_details(self, target, page):
+        return details(self.state.get(source_key(target, 'diary', TOPIC_ID)) or {}, page)
 
     def stop(self):
         self.stopping = True
         tasks = {self.task, self.check_task, self.live_task, self.live_check_task,
-                 self.comment_task, self.comment_check_task, self.rule_task} - {None, asyncio.current_task()}
+                 self.comment_task, self.comment_check_task, self.diary_task, self.diary_check_task,
+                 self.rule_task} - {None, asyncio.current_task()}
         for task in tasks:
             task.cancel()
         if self.session is not None:
@@ -212,7 +231,7 @@ class SubscriptionMonitor:
 
     async def check(self, session, credential, target, kind, value):
         self.ensure_running()
-        key = hashlib.sha256(json.dumps([target, kind, value]).encode()).hexdigest()
+        key = source_key(target, kind, value)
         previous = self.state.get(key)
         if kind == 'live':
             info = await live.LiveRoom(value, credential=credential).get_room_play_info()
@@ -238,6 +257,9 @@ class SubscriptionMonitor:
                     self.save_state(key, entry_id)
                     previous = entry_id
             return
+
+        if kind == 'diary':
+            return await self.diary.check(credential, target, key, previous)
 
         if kind == 'comment':
             await self.comments.check(credential, target, value, key, previous)
@@ -265,7 +287,7 @@ class SubscriptionMonitor:
             if self.rule_monitor.rules:
                 self.rule_task = asyncio.create_task(self.rule_monitor.poll(session, credential))
                 self.rule_task.add_done_callback(consume_task)
-            for group in ('live', 'comment'):
+            for group in INDEPENDENT_GROUPS:
                 if any(kind == group for kind, _, _ in self.sources):
                     task = asyncio.create_task(self.poll_sources(session, credential, group, f'{group}_check_task'))
                     task.add_done_callback(consume_task)
@@ -273,13 +295,13 @@ class SubscriptionMonitor:
             try:
                 await self.poll_sources(session, credential, 'other', 'check_task')
             finally:
-                for task in (self.live_task, self.comment_task, self.rule_task):
+                for task in (self.live_task, self.comment_task, self.diary_task, self.rule_task):
                     if task is not None:
                         task.cancel()
 
     async def poll_sources(self, session, credential, group, task_attribute):
         sources = [source for source in self.sources
-                   if (source[0] if source[0] in {'live', 'comment'} else 'other') == group]
+                   if (source[0] if source[0] in INDEPENDENT_GROUPS else 'other') == group]
         if not sources:
             await asyncio.Future()
         backoff = 0
@@ -299,11 +321,12 @@ class SubscriptionMonitor:
                 setattr(self, task_attribute, check_task)
                 check_task.add_done_callback(consume_task)
                 try:
-                    done, _ = await asyncio.wait({check_task}, timeout=CHECK_TIMEOUT)
+                    timeout = 120 if group == 'diary' else CHECK_TIMEOUT
+                    done, _ = await asyncio.wait({check_task}, timeout=timeout)
                     if not done:
                         check_task.cancel()
                         raise TimeoutError
-                    await check_task
+                    summary = await check_task
                 except asyncio.CancelledError:
                     check_task.cancel()
                     raise
@@ -318,16 +341,16 @@ class SubscriptionMonitor:
                     if group == 'comment' and self.comments.rate_limited(error):
                         break
                 else:
-                    self.status[label] = '已检查'
+                    self.status[label] = summary or '已检查'
                 await asyncio.sleep(1)
             if group == 'live':
                 interval = max(5, int(self.config.get('live_interval_seconds', 30)))
-            elif group == 'comment':
-                interval = max(MIN_COMMENT_INTERVAL, int(self.config.get('comment_interval_seconds', COMMENT_INTERVAL)))
+            elif group in {'comment', 'diary'}:
+                interval = max(MIN_COMMENT_INTERVAL, int(self.config.get(f'{group}_interval_seconds', COMMENT_INTERVAL)))
             else:
                 interval = max(60, int(self.config['interval_seconds']))
             backoff = min(300, max(30, backoff * 2)) if failed else 0
-            if failed and group == 'comment':
+            if failed and group in {'comment', 'diary'}:
                 interval += backoff
             await asyncio.sleep(max(interval, backoff))
 

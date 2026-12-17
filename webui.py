@@ -15,7 +15,7 @@ from .templates import template_metadata, validate_templates
 from .monitor_rules import normalized_rules, rule_catalog
 
 
-VERSION = '0.7.0'
+VERSION = '0.8.0'
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
 SECRET_FIELDS = ('bridge_token', 'bili_sessdata', 'bili_buvid3')
 SCHEMA = json.loads((Path(__file__).parent / '_conf_schema.json').read_text(encoding='utf-8'))
@@ -63,6 +63,8 @@ def validated_config(config, settings):
         raise ValueError('直播状态轮询间隔至少为 5 秒')
     if updated.get('comment_interval_seconds', COMMENT_INTERVAL) < MIN_COMMENT_INTERVAL:
         raise ValueError(f'评论轮询间隔至少为 {MIN_COMMENT_INTERVAL} 秒')
+    if updated.get('diary_interval_seconds', COMMENT_INTERVAL) < MIN_COMMENT_INTERVAL:
+        raise ValueError(f'手帐互动轮询间隔至少为 {MIN_COMMENT_INTERVAL} 秒')
     if len(updated.get('danmaku_prefix', '')) > 200 or '\n' in updated.get('danmaku_prefix', ''):
         raise ValueError('直播间通知前缀需要填写 200 字以内的单行文本')
     if updated['gift_min_yuan'] < 0:
@@ -112,6 +114,8 @@ class PluginWebUI:
         warnings = list(dict.fromkeys(value for value in (
             runtime.errors, runtime.subscriptions.problem, runtime.migration_status, runtime.rule_error,
         ) if value))
+        if settings['notify_diary_likes'] and not config.get('bili_sessdata'):
+            warnings.append('嘉然点赞手帐提醒需要在「连接与凭证」中填写 B 站 SESSDATA')
         if rooms and not settings['extra_uids']:
             warnings.append('尚未配置关注 UID，收到的普通弹幕不会转发')
         if not settings['extra_uids'] and any(settings[field] for field in ('notify_room_entry', 'notify_own_comments', 'notify_pinned_comments')):

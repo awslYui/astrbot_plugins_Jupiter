@@ -36,6 +36,21 @@ class Work:
         return f'{self.kind.value}:{self.oid}'
 
 
+def dynamic_title(item, oid):
+    modules = mapping(item.get('modules'))
+    dynamic = mapping(modules.get('module_dynamic'))
+    major = mapping(dynamic.get('major'))
+    title = (
+        mapping(major.get('archive')).get('title')
+        or mapping(major.get('article')).get('title')
+        or mapping(major.get('opus')).get('title')
+        or mapping(dynamic.get('desc')).get('text')
+        or mapping(mapping(major.get('opus')).get('summary')).get('text')
+        or f'动态 {item.get("id_str") or oid}'
+    )
+    return ' '.join(str(title).split())[:80]
+
+
 def dynamic_works(data, uid):
     items = data.get('items')
     if items is None and 'items' in data:
@@ -55,20 +70,10 @@ def dynamic_works(data, uid):
         oid = number(basic.get('comment_id_str') or basic.get('rid_str'))
         if not oid:
             continue
-        dynamic = mapping(modules.get('module_dynamic'))
-        major = mapping(dynamic.get('major'))
-        title = (
-            mapping(major.get('archive')).get('title')
-            or mapping(major.get('article')).get('title')
-            or mapping(major.get('opus')).get('title')
-            or mapping(dynamic.get('desc')).get('text')
-            or mapping(mapping(major.get('opus')).get('summary')).get('text')
-            or f'动态 {item.get("id_str") or oid}'
-        )
         dynamic_id = number(item.get('id_str'))
         works.append(Work(
             comment.CommentResourceType(comment_type), oid, str(author.get('name') or uid),
-            ' '.join(str(title).split())[:80], number(author.get('pub_ts')),
+            dynamic_title(item, oid), number(author.get('pub_ts')),
             f'https://t.bilibili.com/{dynamic_id}' if dynamic_id else '',
         ))
     works.sort(key=lambda work: work.published, reverse=True)

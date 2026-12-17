@@ -67,6 +67,15 @@ class Jupiter(Star):
             return
         yield event.plain_result('已调用主动发送，请确认目标会话实际收到。' if sent else '未找到绑定会话的适配器。')
 
+    @filter.command('jupiter_diary')
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def diary(self, event: AstrMessageEvent, page: int = 1):
+        target = self.config.get('target_umo', '').strip()
+        if not target or event.unified_msg_origin != target:
+            yield event.plain_result('请在 Jupiter 绑定的会话中查看手帐互动。')
+            return
+        yield event.plain_result(self.runtime.subscriptions.diary_details(target, page))
+
     @filter.command('jupiter_status')
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def show_status(self, event: AstrMessageEvent):

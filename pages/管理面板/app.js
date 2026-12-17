@@ -5,8 +5,9 @@
   const secretFields = ['bridge_token', 'bili_sessdata', 'bili_buvid3'];
   const listFields = ['extra_uids', 'bili_uids', 'bili_rooms'];
   const textFields = ['target_umo', 'bridge_url', 'bili_dedeuserid', 'danmaku_prefix'];
-  const numberFields = ['interval_seconds', 'live_interval_seconds', 'gift_min_yuan', 'comment_interval_seconds'];
-  const switchFields = ['notify_stream', 'notify_live_end', 'notify_superchat', 'notify_room_entry', 'notify_own_comments', 'notify_pinned_comments'];
+  const numberFields = ['interval_seconds', 'live_interval_seconds', 'gift_min_yuan', 'comment_interval_seconds', 'diary_interval_seconds'];
+  const switchFields = ['notify_stream', 'notify_live_end', 'notify_superchat', 'notify_room_entry', 'notify_own_comments', 'notify_pinned_comments',
+                        'notify_diary_likes', 'notify_diary_comments'];
   let bridge;
   let state;
   let loadedRevision;
