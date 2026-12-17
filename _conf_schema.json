@@ -85,13 +85,13 @@
   "notify_diary_likes": {
     "type": "bool",
     "description": "嘉然点赞手帐提醒",
-    "hint": "需要有效的 B 站 SESSDATA。仅查「嘉心糖的手帐本」启用后新发的动态，每条最多跟踪 24 小时。",
+    "hint": "需要有效的 B 站 SESSDATA。检查「嘉心糖的手帐本」最新 100 条和近 24 小时的全部手帐，取数量较多者。",
     "default": false
   },
   "notify_diary_comments": {
     "type": "bool",
     "description": "嘉然评论手帐提醒",
-    "hint": "检查嘉然在「嘉心糖的手帐本」新动态下的评论及接口附带的楼中楼。与关注 UID 列表无关。",
+    "hint": "检查嘉然在「嘉心糖的手帐本」最新 100 条及近 24 小时内手帐下的新评论和部分楼中楼。与关注 UID 列表无关。",
     "default": false
   },
   "diary_interval_seconds": {

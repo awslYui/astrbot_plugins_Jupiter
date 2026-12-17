@@ -67,6 +67,15 @@ class Jupiter(Star):
             return
         yield event.plain_result('已调用主动发送，请确认目标会话实际收到。' if sent else '未找到绑定会话的适配器。')
 
+    @filter.command('jupiter_diary_test')
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def diary_test(self, event: AstrMessageEvent):
+        target = self.config.get('target_umo', '').strip()
+        if not target or event.unified_msg_origin != target:
+            yield event.plain_result('请在 Jupiter 绑定的会话中检测手帐。未绑定时先发送 /jupiter_bind。')
+            return
+        yield event.plain_result(self.runtime.subscriptions.start_diary_test(target))
+
     @filter.command('jupiter_diary')
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def diary(self, event: AstrMessageEvent, page: int = 1):
@@ -90,10 +99,13 @@ class Jupiter(Star):
             lines.append(f'房间 {room}：{self.runtime.status.get(room, "等待事件源")}，收到 {self.runtime.received.get(room, 0)} 条，匹配 {self.runtime.matched.get(room, 0)} 条，已发送通知 {self.runtime.sent.get(room, 0)} 条')
         if self.runtime.rooms:
             lines.append('关注 UID：' + ('、'.join(self.config.get('extra_uids', [])) or '尚未配置'))
+        if self.runtime.subscriptions.diary.progress:
+            lines.append(f'手帐手动检测：{self.runtime.subscriptions.diary.progress}')
         if self.runtime.subscriptions.problem:
             lines.append(self.runtime.subscriptions.problem)
         for _, _, label in self.runtime.subscriptions.sources:
             lines.append(f'{label}：{self.runtime.subscriptions.status.get(label, "等待首次检查")}')
-        if not self.runtime.rooms and not self.runtime.subscriptions.sources and not self.runtime.errors:
+        if not (self.runtime.rooms or self.runtime.subscriptions.sources or self.runtime.errors
+                or self.runtime.subscriptions.diary.progress):
             lines.append('请在管理面板添加直播间或动态订阅，点击“保存并应用”。')
         yield event.plain_result('\n'.join(lines))

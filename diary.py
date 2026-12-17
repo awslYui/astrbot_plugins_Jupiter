@@ -1,4 +1,4 @@
-"""New posts in 嘉心糖的手帐本, scoped to the bound conversation."""
+"""Recent posts in 嘉心糖的手帐本, scoped to the bound conversation."""
 import asyncio
 from copy import deepcopy
 from dataclasses import dataclass
@@ -15,8 +15,8 @@ TOPIC_ID = 36443
 TOPIC_NAME = '嘉心糖的手帐本'
 DIANA_UID = 672328094
 WINDOW = 24 * 3600
-MAX_PAGES = 5
-MAX_JOBS = 16
+MIN_POSTS = 100
+REQUEST_TIMEOUT = 45
 REFRESH = 3600
 DIGEST_INTERVAL = 600
 
@@ -46,8 +46,11 @@ async def latest_posts(credential, cutoff):
     feed = topic.Topic(TOPIC_ID, credential=credential)
     offset = None
     posts = {}
-    for _ in range(MAX_PAGES):
-        data = await feed.get_cards(ps=20, offset=offset, sort_by=topic.TopicCardsSortBy.NEW)
+    offsets = set()
+    while True:
+        data = await asyncio.wait_for(
+            feed.get_cards(ps=20, offset=offset, sort_by=topic.TopicCardsSortBy.NEW), REQUEST_TIMEOUT,
+        )
         page = mapping(data.get('topic_card_list'))
         rows = page.get('items')
         if not isinstance(rows, list):
@@ -62,19 +65,20 @@ async def latest_posts(credential, cutoff):
             if not identifier or not published:
                 continue
             times.append(published)
-            if published > cutoff:
-                posts[str(identifier)] = Post(str(identifier), published, item)
-        if rows and not times and not posts:
-            raise ValueError('话题未返回可识别的动态')
-        # A pinned old card alone must not suppress the next page.
-        if not page.get('has_more') or not times or max(times[-2:]) <= cutoff:
+            posts[str(identifier)] = Post(str(identifier), published, item)
+        # Continue through sparse pages and duplicated cards. One pinned old
+        # card at the start of a page must not end a busy day's scan.
+        if not page.get('has_more') or (len(posts) >= MIN_POSTS and times and max(times[-2:]) < cutoff):
             break
         cursor = page.get('offset')
-        if not cursor or cursor == offset:
-            break
+        if not cursor or cursor in offsets:
+            raise ValueError('话题分页中断，未取得完整范围')
+        offsets.add(cursor)
         offset = cursor
         await asyncio.sleep(1)
-    return posts
+    ordered = sorted(posts.values(), key=lambda post: (post.published, int(post.id)), reverse=True)
+    return {post.id: post for index, post in enumerate(ordered)
+            if index < MIN_POSTS or post.published >= cutoff}
 
 
 class UnavailableList(Exception):
@@ -107,7 +111,7 @@ async def comments_by_diana(post, credential):
     oid = number(basic.get('comment_id_str') or basic.get('rid_str'))
     kind = number(basic.get('comment_type'))
     if not oid or kind not in {1, 11, 12, 17}:
-        return []
+        raise UnavailableList
     data = await comment.get_comments_lazy(oid, comment.CommentResourceType(kind), credential=credential)
     if 'replies' not in data or not isinstance(data['replies'], (list, type(None))):
         raise ValueError('评论列表返回格式异常')
@@ -135,17 +139,21 @@ def digest(config, events):
         text = render(config, 'diary_' + event['kind'], event['fields'])
         if len(text) <= 900 and text.count('\n') <= 12:
             return text
+    likes = sum(event['kind'] == 'like' for event in events)
+    heading = f'【{TOPIC_NAME}】嘉然点赞 {likes} 条，评论 {len(events) - likes} 条'
+    return '\n'.join([heading, *summary_lines(events), '管理员可发 /jupiter_diary 查看互动明细'])
+
+
+def summary_lines(events):
     grouped = {}
-    likes = 0
     for event in events:
         fields = event['fields']
         row = grouped.setdefault(fields['链接'], {'author': fields['作者'], 'like': False, 'comments': []})
         if event['kind'] == 'like':
             row['like'] = True
-            likes += 1
         else:
             row['comments'].append(fields['正文'])
-    lines = [f'【{TOPIC_NAME}】嘉然点赞 {likes} 条，评论 {len(events) - likes} 条']
+    lines = []
     # Give comments priority in a burst and keep one link per post.
     rows = sorted(grouped.items(), key=lambda pair: not pair[1]['comments'])
     for link, row in rows[:5]:
@@ -156,8 +164,7 @@ def digest(config, events):
         lines.append(f"{compact(row['author'], 24)} · {'、'.join(actions)}\n{link}")
     if len(rows) > 5:
         lines.append(f'另有 {len(rows) - 5} 条手帐')
-    lines.append('管理员可发 /jupiter_diary 查看互动明细')
-    return '\n'.join(lines)
+    return lines
 
 
 def details(state, page):
@@ -183,18 +190,28 @@ class DiaryMonitor:
         self.config = config
         self.send = send
         self.save_state = save_state
+        self.detail_lock = asyncio.Lock()
+        self.progress = ''
 
-    @staticmethod
-    async def collect(post, kind, record, credential, pending):
+    async def collect(self, post, kind, record, credential, pending, since=0):
+        # Manual and automatic checks share the same paced detail requests,
+        # but never share the mutable record or delivery queue.
+        async with self.detail_lock:
+            await asyncio.sleep(1)
+            request = liked if kind == 'like' else comments_by_diana
+            result = await asyncio.wait_for(request(post, credential), REQUEST_TIMEOUT)
         if kind == 'like':
-            if await liked(post, credential):
-                stamp = int(time())
-                pending.append({'kind': kind, 'at': stamp, 'fields': post.fields(stamp)})
+            if result:
+                # Reactions carry no timestamp. An existing like on an old
+                # post is the baseline on the first successful read.
+                if post.published > since or 'like' in record:
+                    stamp = int(time())
+                    pending.append({'kind': kind, 'at': stamp, 'fields': post.fields(stamp)})
                 record['liked'] = True
             return
-        for reply in await comments_by_diana(post, credential):
+        for reply in result:
             seen = record.setdefault('seen', [])
-            if reply_id(reply) in seen:
+            if number(reply['ctime']) <= since or reply_id(reply) in seen:
                 continue
             stamp = int(time())
             fields = {
@@ -205,11 +222,57 @@ class DiaryMonitor:
             pending.append({'kind': kind, 'at': stamp, 'fields': fields})
             seen.append(reply_id(reply))
 
+    async def test_report(self, credential):
+        cutoff = int(time()) - WINDOW
+        posts = await latest_posts(credential, cutoff)
+        if not posts:
+            return '【手帐检测】未读到可见的手帐，请检查话题接口和登录状态。'
+        recent = sum(post.published >= cutoff for post in posts.values())
+        logged_in = credential.has_sessdata()
+        events = []
+        checked = {'like': 0, 'comment': 0}
+        limited = False
+        for index, post in enumerate(posts.values(), 1):
+            self.progress = f'正在检测第 {index}/{len(posts)} 条手帐'
+            for kind in ('like', 'comment'):
+                if kind == 'like' and not logged_in:
+                    continue
+                if post.count(kind) != 0:
+                    try:
+                        await self.collect(post, kind, {}, credential, events)
+                    except Exception as error:
+                        if CommentMonitor.rate_limited(error):
+                            limited = True
+                            break
+                        continue
+                checked[kind] += 1
+            if limited:
+                break
+
+        lines = [f'【手帐检测】范围 {len(posts)} 条，其中近 24 小时 {recent} 条']
+        if limited:
+            lines.append('B 站限流，已停止本次检测。以下仅含已读到的结果。')
+        for kind, label in [('like', '点赞'), ('comment', '评论')]:
+            if kind == 'like' and not logged_in:
+                lines.append('点赞未检测，请在「连接与凭证」填写 SESSDATA。')
+                continue
+            found = sum(event['kind'] == kind for event in events)
+            unread = len(posts) - checked[kind]
+            if checked[kind]:
+                lines.append(f'嘉然{label} {found} 条' + (f'（另有 {unread} 条手帐未核实）' if unread else ''))
+            else:
+                lines.append(f'{label}未能核实')
+        if not limited and (checked['comment'] < len(posts) or (logged_in and checked['like'] < len(posts))):
+            lines.append('部分列表不可读，请检查登录状态、接口或可见范围。')
+        if events:
+            lines.extend(summary_lines(events))
+        return '\n'.join(lines)
+
     async def flush(self, target, key, state):
         pending = state['pending']
         if not pending or ('last_sent' in state and time() - state['last_sent'] < DIGEST_INTERVAL):
             return
-        await self.send(target, digest(self.config, pending))
+        await asyncio.wait_for(self.send(target, digest(self.config, pending)), REQUEST_TIMEOUT)
         state['history'] = (state['history'] + pending)[-100:]
         state['pending'] = []
         state['last_sent'] = int(time())
@@ -222,14 +285,16 @@ class DiaryMonitor:
                  if self.config.get(f'notify_diary_{kind}s')}
         if not since:
             return
+        # A switch enabled again starts a fresh baseline for that kind.
+        for kind in since.keys() - state['since'].keys():
+            for record in state['posts'].values():
+                for field in (kind, kind + '_checked', kind + '_attempt', 'liked' if kind == 'like' else 'seen'):
+                    record.pop(field, None)
         state['since'] = since
         for field in ('history', 'pending'):
             state[field] = [e for e in state[field] if e['at'] > now - WINDOW and e['kind'] in since]
-        cutoff = max(now - WINDOW, min(since.values()))
+        cutoff = now - WINDOW
         records = state['posts']
-        for identifier in list(records):
-            if records[identifier]['published'] <= cutoff:
-                del records[identifier]
         # Establish the activation time even if Bilibili is unavailable on startup.
         if state != previous:
             self.save_state(key, deepcopy(state))
@@ -243,11 +308,17 @@ class DiaryMonitor:
         except Exception:
             await self.flush(target, key, state)
             raise
+        # Keep older posts while they are still among the newest 100. A short
+        # disappearance from the feed should not reset deduplication.
+        for identifier, record in list(records.items()):
+            if identifier not in posts and record.get('last_seen', record['published']) < cutoff:
+                del records[identifier]
         jobs = []
         for post in posts.values():
             record = records.setdefault(post.id, {'published': post.published})
-            for kind, start in since.items():
-                if post.published <= start or (kind == 'like' and (missing_login or record.get('liked'))):
+            record['last_seen'] = now
+            for kind in since:
+                if kind == 'like' and (missing_login or record.get('liked')):
                     continue
                 count = post.count(kind)
                 if count == 0:
@@ -258,16 +329,15 @@ class DiaryMonitor:
                 if changed or now - checked >= REFRESH:
                     jobs.append((not changed, record.get(kind + '_attempt', 0), -post.published, post.id, kind))
 
-        # Bound request volume and rotate past failing posts.
+        # Changed counts first. Per-request timeouts keep large scans from being cut short.
         unavailable = set()
         errors = []
         try:
-            for _, _, _, identifier, kind in sorted(jobs)[:MAX_JOBS]:
+            for _, _, _, identifier, kind in sorted(jobs):
                 post, record = posts[identifier], records[identifier]
                 record[kind + '_attempt'] = now
-                await asyncio.sleep(1)
                 try:
-                    await self.collect(post, kind, record, credential, state['pending'])
+                    await self.collect(post, kind, record, credential, state['pending'], since[kind])
                 except UnavailableList:
                     unavailable.add('点赞' if kind == 'like' else '评论')
                     continue
@@ -287,11 +357,10 @@ class DiaryMonitor:
         await self.flush(target, key, state)
         if errors:
             raise errors[0]
-        status = [f'已检查 {len(posts)} 条新手帐']
+        recent = sum(post.published >= cutoff for post in posts.values())
+        status = [f'检查范围 {len(posts)} 条手帐（近 24 小时 {recent} 条）']
         if state['pending']:
             status.append(f"待合并推送 {len(state['pending'])} 条互动")
-        if len(jobs) > MAX_JOBS:
-            status.append(f'待查 {len(jobs) - MAX_JOBS} 项')
         if missing_login:
             status.append('点赞需要填写有效的 SESSDATA')
         if unavailable:

@@ -160,6 +160,7 @@ class SubscriptionMonitor:
         self.comment_check_task = None
         self.diary_task = None
         self.diary_check_task = None
+        self.diary_test_task = None
         self.diary = DiaryMonitor(config, self.send, self.save_state)
         self.rule_task = None
         self.rule_monitor = RuleMonitor(config, self.send, lambda: self.state, self.save_state)
@@ -200,7 +201,7 @@ class SubscriptionMonitor:
         self.stopping = True
         tasks = {self.task, self.check_task, self.live_task, self.live_check_task,
                  self.comment_task, self.comment_check_task, self.diary_task, self.diary_check_task,
-                 self.rule_task} - {None, asyncio.current_task()}
+                 self.diary_test_task, self.rule_task} - {None, asyncio.current_task()}
         for task in tasks:
             task.cancel()
         if self.session is not None:
@@ -277,11 +278,38 @@ class SubscriptionMonitor:
                 self.save_state(key, previous)
                 seen.add(entry_id)
 
-    async def poll(self):
-        credential = Credential(
+    def credential(self):
+        return Credential(
             sessdata=self.config.get('bili_sessdata') or None,
             buvid3=self.config.get('bili_buvid3') or None,
         )
+
+    def start_diary_test(self, target):
+        self.ensure_running()
+        if self.diary_test_task and not self.diary_test_task.done():
+            return f'已有手帐检测任务，{self.diary.progress}。'
+        self.diary.progress = '正在读取话题列表'
+        self.diary_test_task = asyncio.create_task(self.run_diary_test(target))
+        self.diary_test_task.add_done_callback(consume_task)
+        return '已开始检测「嘉心糖的手帐本」，可能需要几分钟。完成后发送一条汇总，重复发送该指令可查看进度。'
+
+    async def run_diary_test(self, target):
+        try:
+            report = await self.diary.test_report(self.credential())
+        except Exception as error:
+            if self.comments.rate_limited(error):
+                report = '【手帐检测】B 站限制了话题请求，请稍后再试。'
+            else:
+                report = f'【手帐检测】未能完整读取话题列表（{type(error).__name__}），请检查网络和登录状态。'
+        try:
+            await self.send(target, report)
+            self.diary.progress = '已发送检测结果'
+        except Exception as error:
+            self.diary.progress = f'检测结果发送失败（{type(error).__name__}）'
+            logger.warning('[Jupiter · 手帐] %s', self.diary.progress)
+
+    async def poll(self):
+        credential = self.credential()
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
             self.session = session
             if self.rule_monitor.rules:
@@ -321,7 +349,8 @@ class SubscriptionMonitor:
                 setattr(self, task_attribute, check_task)
                 check_task.add_done_callback(consume_task)
                 try:
-                    timeout = 120 if group == 'diary' else CHECK_TIMEOUT
+                    # Diary checks can span hundreds of posts, with per-request timeouts.
+                    timeout = None if group == 'diary' else CHECK_TIMEOUT
                     done, _ = await asyncio.wait({check_task}, timeout=timeout)
                     if not done:
                         check_task.cancel()

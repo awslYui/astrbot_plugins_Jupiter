@@ -44,7 +44,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.monitor.sources, [('diary', 36443, '嘉心糖的手帐本 · 嘉然互动')])
         self.credential = Credential(sessdata='test-session')
         self.clock = START
-        self.cards = AsyncMock(return_value=page(card(5, START - 1)))
+        self.cards = AsyncMock(return_value=page(card(500, START - 1, likes=0, comments=0)))
         self.reactions = AsyncMock(return_value={'items': [{'mid': str(UID), 'action': '赞了'}]})
         self.replies = AsyncMock(return_value={'replies': []})
         self.enterContext(patch.dict(DIARY, time=lambda: self.clock))
@@ -66,10 +66,10 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
     def reload(self):
         self.monitor.state = json.loads(self.monitor.state_path.read_text(encoding='utf-8'))
 
-    async def test_new_only_pagination_exact_identity_and_restart(self):
+    async def test_pagination_exact_identity_and_restart(self):
         other = card(6)
         other['dynamic_card_item']['topic_id'] = 42
-        self.cards.side_effect = [page(card(1), card(2, START), other, more=True), page(card(3, likes=0, comments=0))]
+        self.cards.side_effect = [page(card(1), card(2, START, likes=0, comments=0), other, more=True), page(card(3, likes=0, comments=0))]
         self.reactions.side_effect = [
             {'items': [{'mid': UID, 'action': '转发了'}, {'mid': 8, 'action': '赞了'}],
              'has_more': True, 'offset': 'second'},
@@ -151,7 +151,8 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.reactions.assert_not_awaited()
         self.clock += 86400
         await self.check()
-        self.replies.assert_awaited_once()
+        self.assertEqual(self.replies.await_count, 2)
+        self.assertEqual(len(self.context.sent), 1)
         self.assertNotIn('留言4', self.monitor.diary_details(TARGET, 1))
 
     async def test_reposts_and_empty_lists_retry_changed_counts(self):
@@ -196,3 +197,110 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*monitor.stop(), return_exceptions=True)
         self.assertTrue(monitor.diary_task.done())
         self.assertTrue(monitor.diary_check_task.cancelled())
+
+    async def test_union_paginates_until_both_count_and_time_are_covered(self):
+        cutoff = self.clock - 86400
+        for recent, expected in ((0, 100), (73, 100), (100, 100), (137, 137)):
+            with self.subTest(recent=recent):
+                rows = [card(i, cutoff + recent - i, likes=0, comments=0) for i in range(1, 161)]
+                # An old pinned card and a repeated card cannot fill the quota.
+                rows = [card(999, cutoff - 10000), rows[0], *rows]
+                pages = [{'topic_card_list': {'items': rows[i:i + 20], 'offset': str(i + 20),
+                                               'has_more': i + 20 < len(rows)}}
+                         for i in range(0, len(rows), 20)]
+                self.cards.side_effect = pages
+                posts = await DIARY['latest_posts'](self.credential, cutoff)
+                self.assertEqual(list(posts), [str(i) for i in range(1, expected + 1)])
+
+    async def test_old_posts_silent_baseline_and_later_automatic_interactions(self):
+        published = START - 90000
+        self.cards.return_value = page(card(31, published), card(32, published, likes=0, comments=0))
+        self.replies.return_value = {'replies': [{**reply(1), 'ctime': START - 600}]}
+        await self.check()
+        self.assertFalse(self.context.sent)
+        self.reload()
+        self.cards.return_value = page(card(31, published, comments=2), card(32, published, comments=0))
+        self.replies.return_value['replies'].append(reply(2))
+        await self.check()
+        self.assertEqual(len(self.context.sent), 1)
+        text = self.context.sent[0][1]
+        self.assertIn('点赞 1 条，评论 1 条', text)
+        self.assertIn('留言2', text)
+        self.assertNotIn('留言1', text)
+        self.assertIn('作者32 · 点赞', text)
+
+    async def test_manual_reads_all_posts_and_never_changes_delivery_state(self):
+        self.config.update(bili_sessdata='test', notify_diary_likes=False, notify_diary_comments=False)
+        before = self.monitor.state_path.read_bytes()
+        self.cards.return_value = page(*(card(i, START - 1000) for i in range(1, 26)))
+        self.replies.return_value = {'replies': [{**reply(50), 'ctime': START - 5}]}
+        event = fixture.Event()
+        ack = [msg async for msg in self.owner.diary_test(event)]
+        self.assertIn('已开始', ack[0])
+        task = self.monitor.diary_test_task
+        duplicate = [msg async for msg in self.owner.diary_test(event)]
+        self.assertIn('已有', duplicate[0])
+        self.assertIs(self.monitor.diary_test_task, task)
+        await task
+        self.assertEqual(self.reactions.await_count, 25)
+        self.assertEqual(self.replies.await_count, 25)
+        self.assertEqual(self.monitor.state_path.read_bytes(), before)
+        self.assertEqual(len(self.context.sent), 1)
+        target, text = self.context.sent[0]
+        self.assertEqual(target, TARGET)
+        self.assertIn('嘉然点赞 25 条', text)
+        self.assertIn('嘉然评论 25 条', text)
+        self.assertIn('留言50', text)
+        self.assertEqual(text.count('https://'), 5)
+        self.assertNotIn('/jupiter_diary', text)
+
+    async def test_manual_coverage_above_100_and_auto_not_suppressed(self):
+        self.config['bili_sessdata'] = 'test'
+        rows = [card(i, likes=0, comments=0) for i in range(1000, 1100)]
+        rows.append(card(123, comments=0))
+        pages = [{'topic_card_list': {'items': rows[i:i + 20], 'offset': str(i + 20), 'has_more': i < 100}}
+                 for i in range(0, 101, 20)]
+        self.cards.side_effect = pages * 2
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('范围 101 条', self.context.sent[0][1])
+        self.assertIn('作者123', self.context.sent[0][1])
+        await self.check()
+        self.assertEqual(len(self.context.sent), 2)
+        self.assertIn('作者123', self.context.sent[1][1])
+
+    async def test_manual_unreadable_lists_limited_and_missing_session(self):
+        self.cards.return_value = page(card(10))
+        await self.monitor.run_diary_test(TARGET)
+        text = self.context.sent[-1][1]
+        self.assertIn('点赞未检测', text)
+        self.assertIn('评论未能核实', text)
+        self.assertNotIn('点赞 0 条', text)
+        self.reactions.assert_not_awaited()
+        self.config['bili_sessdata'] = 'not-a-real-cookie'
+        limited = RuntimeError('private data')
+        limited.code = -412
+        self.reactions.side_effect = limited
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('限流', self.context.sent[-1][1])
+        self.assertNotIn('private data', self.context.sent[-1][1])
+        self.cards.side_effect = [page(card(10), more=True), page(card(11), more=True)]
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('未能完整读取', self.context.sent[-1][1])
+
+    async def test_manual_guard_and_cancel_on_unload(self):
+        event = fixture.Event()
+        event.unified_msg_origin = 'other'
+        self.assertIn('绑定', [msg async for msg in self.owner.diary_test(event)][0])
+        self.assertIsNone(self.monitor.diary_test_task)
+        started = asyncio.Event()
+
+        async def wait_for_shutdown(**kwargs):
+            started.set()
+            await asyncio.Future()
+
+        self.cards.side_effect = wait_for_shutdown
+        self.monitor.start_diary_test(TARGET)
+        await asyncio.wait_for(started.wait(), 1)
+        await self.plugin.terminate()
+        self.assertTrue(self.monitor.diary_test_task.cancelled())
+        self.assertFalse(self.context.sent)
