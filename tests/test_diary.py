@@ -106,9 +106,9 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.context.sent), 1)
         text = self.context.sent[0][1]
         self.assertIn('点赞 12 条', text)
-        self.assertEqual(text.count('https://'), 5)
-        self.assertIn('另有 7 条', text)
-        self.assertLess(len(text), 900)
+        self.assertEqual(text.count('https://'), 12)
+        self.assertEqual(len(self.context.forwards[0]), 13)
+        self.assertNotIn('另有', text)
         self.clock += 120
         self.cards.return_value = page(card(13, comments=0))
         self.assertIn('待合并推送 1 条', await self.check())
@@ -253,7 +253,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('嘉然点赞 25 条', text)
         self.assertIn('嘉然评论 25 条', text)
         self.assertIn('留言50', text)
-        self.assertEqual(text.count('https://'), 5)
+        self.assertEqual(text.count('https://'), 25)
         self.assertNotIn('/jupiter_diary', text)
 
     async def test_manual_coverage_above_200_and_auto_not_suppressed(self):
@@ -381,7 +381,7 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         await self.check()
         self.assertIn('距最近一次已记录互动：6秒', await self.last())
         self.assertTrue(self.context.sent)
-        self.assertNotIn('留言42', self.context.sent[0][1])
+        self.assertIn('留言42', self.context.sent[0][1])
 
     async def test_migrate_existing_like_and_comment_before_history_expires(self):
         key = fixture.SUBSCRIPTIONS.source_key(TARGET, 'diary', 36443)
@@ -399,3 +399,106 @@ class DiaryTests(unittest.IsolatedAsyncioTestCase):
         report = replacement.runtime.subscriptions.diary_last(TARGET)
         self.assertIn('距上次点赞（估算）：25秒 ～ 30秒', report)
         self.assertIn('距上次评论或回复：26秒', report)
+
+    async def test_full_merged_report_23_likes_5_comments_and_local_replay(self):
+        self.config['bili_sessdata'] = 'test'
+        self.cards.return_value = page(*(card(i, comments=int(i <= 5)) for i in range(1, 24)))
+        body = '[示例表情]' * 110 + '末尾'
+        self.replies.return_value = {'replies': [{**reply(10), 'content': {'message': body}}]}
+        await self.monitor.run_diary_test(TARGET)
+        self.assertEqual(len(self.context.sent), 1)
+        nodes = self.context.forwards[0]
+        self.assertEqual(len(nodes), 24)
+        self.assertTrue(all(node.uin == '123456' and node.name == 'Jupiter' for node in nodes))
+        text = self.context.sent[0][1]
+        self.assertIn('嘉然点赞 23 条', text)
+        self.assertIn('嘉然评论 5 条', text)
+        self.assertEqual(text.count(body), 5)
+        self.assertEqual(text.count('https://'), 23)
+        self.reload()
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('暂无新发布', self.context.sent[-1][1])
+        self.assertEqual(self.reactions.await_count, 23)
+        self.assertEqual(self.replies.await_count, 5)
+        calls = self.cards.await_count
+        self.assertEqual([msg async for msg in self.owner.diary_result(fixture.Event())], [])
+        self.assertEqual(self.cards.await_count, calls)
+        self.assertEqual(self.context.sent[-1][1], text)
+
+    async def test_incremental_includes_same_second_and_skips_changed_old_counts(self):
+        self.config['bili_sessdata'] = 'test'
+        self.cards.return_value = page(card(5, START, likes=0, comments=0), card(4, START - 1, comments=0))
+        await self.monitor.run_diary_test(TARGET)
+        self.reload()
+        self.cards.return_value = page(card(6, START, comments=0), card(5, START),
+                                       card(4, START - 1), card(3, START - 2), more=True)
+        calls = self.cards.await_count
+        await self.monitor.run_diary_test(TARGET)
+        self.assertEqual(self.cards.await_count, calls + 1)
+        self.assertEqual(self.reactions.await_count, 2)
+        self.replies.assert_not_awaited()
+        self.assertIn('新增 1 条', self.context.sent[-1][1])
+        self.assertIn('作者6', self.context.sent[-1][1])
+        self.assertNotIn('作者5', self.context.sent[-1][1])
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('暂无新发布', self.context.sent[-1][1])
+        self.assertEqual(self.reactions.await_count, 2)
+        self.assertIn('暂无', await self.monitor.replay_diary('another', 1, 'manual'))
+
+    async def test_rate_limit_only_retries_unfinished_parts(self):
+        self.config['bili_sessdata'] = 'test'
+        self.cards.return_value = page(card(7), card(6, comments=0))
+        limited = RuntimeError()
+        limited.code = -412
+        self.replies.side_effect = [limited, {'replies': [reply(55)]}]
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('限流', self.context.sent[-1][1])
+        self.assertEqual(self.reactions.await_count, 1)
+        await self.monitor.run_diary_test(TARGET)
+        self.assertEqual(self.reactions.await_count, 2)
+        self.assertIn('留言55', self.context.sent[-1][1])
+        self.assertIn('嘉然点赞 1 条', self.context.sent[-1][1])
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('暂无新发布', self.context.sent[-1][1])
+
+    async def test_long_comment_overflow_and_auto_replay(self):
+        self.cards.return_value = page(*(card(i, comments=int(i == 99)) for i in range(1, 100)))
+        self.replies.return_value = {'replies': [
+            {**reply(10), 'content': {'message': '全文' * 1000 + '结束'}}, reply(11, root=10)]}
+        await self.check()
+        self.assertEqual(len(self.context.sent), 1)
+        first = self.context.sent[0][1]
+        self.assertIn('结束', first)
+        self.assertIn('留言11', first)
+        self.assertIn('/jupiter_diary_result 2 auto', first)
+        await self.monitor.replay_diary(TARGET, 2, 'auto')
+        self.assertEqual((first + self.context.sent[1][1]).count('https://'), 99)
+        self.assertEqual(len(self.context.forwards), 2)
+
+    async def test_rejected_forward_falls_back_to_one_page_and_preserves_report(self):
+        self.config['bili_sessdata'] = 'test'
+        self.cards.return_value = page(card(3, comments=0), card(4, comments=0))
+        self.context.client.call_action.side_effect = RuntimeError('no login info')
+        await self.monitor.run_diary_test(TARGET)
+        self.assertEqual(len(self.context.sent), 1)
+        self.assertIn('下一页 /jupiter_diary_result 2 manual_text', self.context.sent[0][1])
+        self.assertFalse(self.context.forwards)
+        self.context.client.call_action.side_effect = None
+        await self.monitor.replay_diary(TARGET, 2, 'manual_text')
+        self.assertIn('作者3', self.context.sent[-1][1])
+        await self.monitor.replay_diary(TARGET, 1, 'manual')
+        self.assertEqual(len(self.context.forwards[0]), 3)
+
+    async def test_failed_delivery_replays_without_second_scan(self):
+        self.config['bili_sessdata'] = 'test'
+        self.context.fail = True
+        self.cards.return_value = page(card(32, comments=0))
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('/jupiter_diary_result', self.monitor.diary.progress)
+        self.context.fail = False
+        self.reload()
+        await self.monitor.run_diary_test(TARGET)
+        self.assertIn('暂无新发布', self.context.sent[0][1])
+        await self.monitor.replay_diary(TARGET, 1, 'manual')
+        self.assertIn('作者32', self.context.sent[-1][1])
+        self.reactions.assert_awaited_once()

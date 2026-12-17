@@ -9,6 +9,7 @@ from bilibili_api import comment, dynamic, topic
 from .activity_time import event_time
 from .comments import CommentMonitor, dynamic_title, mapping, number, reply_body, reply_id
 from .diary_activity import MIN_POSTS, WINDOW, observe_comment, observe_like
+from .diary_report import grouped_report
 from .templates import render
 
 
@@ -42,7 +43,7 @@ class Post:
         }
 
 
-async def latest_posts(credential, cutoff):
+async def latest_posts(credential, cutoff, after=0):
     feed = topic.Topic(TOPIC_ID, credential=credential)
     offset = None
     posts = {}
@@ -68,7 +69,9 @@ async def latest_posts(credential, cutoff):
             posts[str(identifier)] = Post(str(identifier), published, item)
         # Continue through sparse pages and duplicated cards. One pinned old
         # card at the start of a page must not end a busy day's scan.
-        if not page.get('has_more') or (len(posts) >= MIN_POSTS and times and max(times[-2:]) < cutoff):
+        if not page.get('has_more'):
+            break
+        if times and (max(times[-2:]) < after or (len(posts) >= MIN_POSTS and max(times[-2:]) < cutoff)):
             break
         cursor = page.get('offset')
         if not cursor or cursor in offsets:
@@ -144,30 +147,7 @@ def digest(config, events):
             return text
     likes = sum(event['kind'] == 'like' for event in events)
     heading = f'【{TOPIC_NAME}】嘉然点赞 {likes} 条，评论 {len(events) - likes} 条'
-    return '\n'.join([heading, *summary_lines(events), '管理员可发 /jupiter_diary 查看互动明细'])
-
-
-def summary_lines(events):
-    grouped = {}
-    for event in events:
-        fields = event['fields']
-        row = grouped.setdefault(fields['链接'], {'author': fields['作者'], 'like': False, 'comments': []})
-        if event['kind'] == 'like':
-            row['like'] = True
-        else:
-            row['comments'].append(fields['正文'])
-    lines = []
-    # Give comments priority in a burst and keep one link per post.
-    rows = sorted(grouped.items(), key=lambda pair: not pair[1]['comments'])
-    for link, row in rows[:5]:
-        actions = ['点赞'] if row['like'] else []
-        comments = row['comments']
-        if comments:
-            actions.append(f'评论 {len(comments)} 条：{compact(comments[0], 60)}')
-        lines.append(f"{compact(row['author'], 24)} · {'、'.join(actions)}\n{link}")
-    if len(rows) > 5:
-        lines.append(f'另有 {len(rows) - 5} 条手帐')
-    return lines
+    return grouped_report(heading, events, 'auto')
 
 
 def details(state, page):
@@ -226,41 +206,80 @@ class DiaryMonitor:
                 continue
             stamp = int(time())
             fields = {
-                **post.fields(stamp), '评论者': '嘉然今天吃什么', '正文': reply_body(reply),
+                **post.fields(stamp), '评论者': '嘉然今天吃什么', '正文': reply_body(reply, limit=None),
                 '动作': '回复了评论' if number(reply.get('root')) else '发布了评论',
                 '评论时间': event_time(reply['ctime'], stamp),
             }
             pending.append({'kind': kind, 'at': stamp, 'fields': fields})
             seen.append(reply_id(reply))
 
-    async def test_report(self, credential, target):
+    async def test_report(self, credential, target, scan):
         cutoff = int(time()) - WINDOW
-        posts = await latest_posts(credential, cutoff)
+        logged_in = credential.has_sessdata()
+        boundary = scan.get('published', 0)
+        known = set(scan.get('ids', []))
+        retry = scan.get('retry', {})
+        floor = min([boundary] + [item['published'] for item in retry.values()
+                                  if logged_in or 'comment' in item['kinds']])
+        posts = await latest_posts(credential, cutoff, floor)
         if not posts:
             return '【手帐检测】未读到可见的手帐，请检查话题接口和登录状态。'
-        recent = sum(post.published >= cutoff for post in posts.values())
-        logged_in = credential.has_sessdata()
+        # Track all IDs at the high-water second: several posts can share a timestamp.
+        new = [post for post in posts.values() if post.published > boundary
+               or (post.published == boundary and post.id not in known)]
+        jobs = [(post, ['like', 'comment']) for post in new]
+        pending = {}
+        for identifier, item in retry.items():
+            if not logged_in and item['kinds'] == ['like']:
+                if item['published'] >= cutoff or identifier in posts:
+                    pending[identifier] = item
+            elif identifier in posts:
+                jobs.append((posts[identifier], item['kinds']))
+        if not jobs:
+            scan['retry'] = pending
+            hint = '可发 /jupiter_diary_result 重看上次有互动的结果。' if scan.get('report') else ''
+            return '【手帐检测】暂无新发布的手帐。' + hint
+        if new:
+            newest = max(post.published for post in new)
+            ids = known if newest == boundary else set()
+            ids.update(post.id for post in new if post.published == newest)
+            scan.update(published=newest, ids=sorted(ids))
+
         events = []
         checked = {'like': 0, 'comment': 0}
         limited = False
-        for index, post in enumerate(posts.values(), 1):
-            self.progress = f'正在检测第 {index}/{len(posts)} 条手帐'
-            for kind in ('like', 'comment'):
-                if kind == 'like' and not logged_in:
-                    continue
+        unavailable = False
+        for index, (post, kinds) in enumerate(jobs, 1):
+            self.progress = f'正在检测第 {index}/{len(jobs)} 条手帐'
+            remaining = []
+            for kind in kinds:
                 if post.count(kind) != 0:
+                    if limited or (kind == 'like' and not logged_in):
+                        remaining.append(kind)
+                        continue
                     try:
                         await self.collect(target, post, kind, {}, credential, events)
+                    except UnavailableList:
+                        # An empty/hidden list was queried. Do not recheck it on
+                        # every incremental scan just because it was not visible.
+                        unavailable = True
+                        continue
                     except Exception as error:
-                        if CommentMonitor.rate_limited(error):
-                            limited = True
-                            break
+                        limited = CommentMonitor.rate_limited(error)
+                        remaining.append(kind)
                         continue
                 checked[kind] += 1
-            if limited:
-                break
+            if remaining:
+                pending[post.id] = {'published': post.published, 'kinds': remaining}
+        scan['retry'] = pending
 
-        lines = [f'【手帐检测】范围 {len(posts)} 条，其中近 72 小时 {recent} 条']
+        if boundary:
+            lines = [f'【手帐检测】新增 {len(new)} 条手帐']
+            if len(jobs) > len(new):
+                lines.append(f'补查 {len(jobs) - len(new)} 条上次未完成的手帐')
+        else:
+            recent = sum(post.published >= cutoff for post in posts.values())
+            lines = [f'【手帐检测】范围 {len(posts)} 条，其中近 72 小时 {recent} 条']
         if limited:
             lines.append('B 站限流，已停止本次检测。以下仅含已读到的结果。')
         for kind, label in [('like', '点赞'), ('comment', '评论')]:
@@ -268,15 +287,18 @@ class DiaryMonitor:
                 lines.append('点赞未检测，请在「连接与凭证」填写 SESSDATA。')
                 continue
             found = sum(event['kind'] == kind for event in events)
-            unread = len(posts) - checked[kind]
+            total = sum(kind in kinds for _, kinds in jobs)
+            if not total:
+                continue
+            unread = total - checked[kind]
             if checked[kind]:
                 lines.append(f'嘉然{label} {found} 条' + (f'（另有 {unread} 条手帐未核实）' if unread else ''))
             else:
                 lines.append(f'{label}未能核实')
-        if not limited and (checked['comment'] < len(posts) or (logged_in and checked['like'] < len(posts))):
+        if unavailable or (not limited and any(logged_in or 'comment' in item['kinds'] for item in pending.values())):
             lines.append('部分列表不可读，请检查登录状态、接口或可见范围。')
         if events:
-            lines.extend(summary_lines(events))
+            return grouped_report('\n'.join(lines), events, 'manual')
         return '\n'.join(lines)
 
     async def flush(self, target, key, state):

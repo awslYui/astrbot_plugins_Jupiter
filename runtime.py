@@ -13,6 +13,7 @@ from .lifecycle import consume_task, finish_tasks
 from .bili_transport import create_danmaku
 from .migration import import_legacy_eop
 from .subscriptions import SubscriptionMonitor
+from .diary_report import DiaryReport
 from .activity_time import event_time
 from .templates import DEFAULT_PREFIX, TOKEN, configured_template, render, substitute
 from .monitor_rules import DEFAULTS as RULE_DEFAULTS, EVENTS, ROOM_CHANGE_EVENTS, normalized_rules, rule_message
@@ -279,7 +280,26 @@ class MonitorRuntime:
             raise asyncio.CancelledError
         if target != self.config.get('target_umo', '').strip():
             raise RuntimeError('推送目标已改变')
-        return await self.context.send_message(target, MessageChain().message(text))
+        if not isinstance(text, DiaryReport):
+            return await self.context.send_message(target, MessageChain().message(text))
+
+        # A single Nodes component is one forward on both QQ group and private sessions.
+        platform = self.context.get_platform_inst(target.split(':', 1)[0])
+        if platform is None:
+            return False
+        if not text.source.endswith('_text') and platform.meta().name == 'aiocqhttp':
+            try:
+                account = await asyncio.wait_for(platform.get_client().call_action('get_login_info'), 5)
+                uin = positive_id(account.get('user_id'))
+                if not uin:
+                    raise ValueError('QQ 账号不可用')
+                if not self.stopping and target == self.config.get('target_umo', '').strip():
+                    return await self.context.send_message(target, text.chain(uin))
+            except Exception as error:
+                logger.warning('[Jupiter] 手帐合并转发失败（%s），改用分页文本', type(error).__name__)
+        if self.stopping or target != self.config.get('target_umo', '').strip():
+            raise RuntimeError('推送目标已改变')
+        return await self.context.send_message(target, text.plain())
 
     async def announce_live(self, target, room, current):
         async with self.live_lock:

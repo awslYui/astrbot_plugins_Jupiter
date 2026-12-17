@@ -76,6 +76,20 @@ class Jupiter(Star):
             return
         yield event.plain_result(self.runtime.subscriptions.start_diary_test(target))
 
+    @filter.command('jupiter_diary_result')
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    async def diary_result(self, event: AstrMessageEvent, page: int = 1, source: str = 'manual'):
+        target = self.config.get('target_umo', '').strip()
+        if not target or event.unified_msg_origin != target:
+            yield event.plain_result('请在 Jupiter 绑定的会话中查看手帐汇总。')
+            return
+        try:
+            problem = await self.runtime.subscriptions.replay_diary(target, page, source)
+        except Exception as error:
+            problem = f'手帐汇总发送失败（{type(error).__name__}），请检查 QQ 适配器。'
+        if problem:
+            yield event.plain_result(problem)
+
     @filter.command('jupiter_diary_last')
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def diary_last(self, event: AstrMessageEvent):

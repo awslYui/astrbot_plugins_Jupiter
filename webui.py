@@ -15,7 +15,7 @@ from .templates import template_metadata, validate_templates
 from .monitor_rules import normalized_rules, rule_catalog
 
 
-VERSION = '0.9.0'
+VERSION = '0.10.0'
 PLUGIN_NAME = 'astrbot_plugin_jupiter'
 SECRET_FIELDS = ('bridge_token', 'bili_sessdata', 'bili_buvid3')
 SCHEMA = json.loads((Path(__file__).parent / '_conf_schema.json').read_text(encoding='utf-8'))

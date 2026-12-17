@@ -28,6 +28,10 @@ class Config(dict):
 class Context:
     def __init__(self):
         self.sent = []
+        self.forwards = []
+        self.client = SimpleNamespace(call_action=AsyncMock(return_value={'user_id': 123456}))
+        self.adapter = SimpleNamespace(meta=lambda: SimpleNamespace(name='aiocqhttp'),
+                                       get_client=lambda: self.client)
         self.fail = False
         self.registered_web_apis = []
 
@@ -35,14 +39,26 @@ class Context:
         self.registered_web_apis[:] = [entry for entry in self.registered_web_apis if entry[0] != route]
         self.registered_web_apis.append((route, handler, methods, description))
 
+    def get_platform_inst(self, platform_id):
+        return self.adapter
+
     async def send_message(self, target, chain):
         if self.fail:
             return False
-        self.sent.append((target, chain.text))
+        if chain.chain:
+            assert len(chain.chain) == 1
+            nodes = chain.chain[0].nodes
+            self.forwards.append(nodes)
+            self.sent.append((target, '\n'.join(node.content[0].text for node in nodes)))
+        else:
+            self.sent.append((target, chain.text))
         return True
 
 
 class Chain:
+    def __init__(self, chain=None):
+        self.chain = chain or []
+
     def message(self, text):
         self.text = text
         return self
@@ -71,6 +87,9 @@ def load_plugin():
         'astrbot.api.event': SimpleNamespace(
             AstrMessageEvent=Event, MessageChain=Chain,
             filter=SimpleNamespace(command=decorator, permission_type=decorator, PermissionType=SimpleNamespace(ADMIN=1)),
+        ),
+        'astrbot.api.message_components': SimpleNamespace(
+            Plain=lambda text: SimpleNamespace(text=text), Node=SimpleNamespace, Nodes=SimpleNamespace,
         ),
         'astrbot.api.web': SimpleNamespace(request=SimpleNamespace()),
         'astrbot.api.star': SimpleNamespace(Star=Star, Context=Context, StarTools=tools),

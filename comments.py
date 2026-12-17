@@ -104,8 +104,8 @@ def reply_author(reply):
     return str(member.get('uname') or member.get('mid') or reply.get('mid') or '用户')[:80]
 
 
-def reply_body(reply):
-    return str(mapping(reply.get('content')).get('message') or '（评论无文字）')[:500]
+def reply_body(reply, limit=500):
+    return str(mapping(reply.get('content')).get('message') or '（评论无文字）')[:limit]
 
 
 def read_replies(data):

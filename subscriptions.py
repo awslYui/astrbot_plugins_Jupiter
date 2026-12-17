@@ -15,6 +15,7 @@ from .lifecycle import consume_task
 from .comments import CommentMonitor, COMMENT_INTERVAL, MIN_COMMENT_INTERVAL
 from .diary import DiaryMonitor, TOPIC_ID, TOPIC_NAME, details
 from .diary_activity import activity_report, from_previous_version
+from .diary_report import DiaryReport
 from .templates import render
 from .monitor_rules import RuleMonitor, normalized_rules
 
@@ -194,6 +195,9 @@ class SubscriptionMonitor:
                     self.save_state(last_key, previous)
             if self.state.get(diary_key) and not any(kind == 'diary' for kind, _, _ in self.sources):
                 self.save_state(diary_key, None)
+                auto_key = source_key(target, 'diary_auto_report', TOPIC_ID)
+                if self.state.get(auto_key):
+                    self.save_state(auto_key, None)
         except (ValueError, OSError) as error:
             self.problem = f'配置或订阅状态读写失败（{type(error).__name__}）'
             logger.warning('[Jupiter · 订阅] %s', self.problem)
@@ -246,6 +250,11 @@ class SubscriptionMonitor:
         self.ensure_running()
         if target != self.config.get('target_umo', '').strip():
             raise RuntimeError('推送目标已改变')
+        if isinstance(text, DiaryReport) and text.source == 'auto' and text.page == 1:
+            key = source_key(target, 'diary_auto_report', TOPIC_ID)
+            cache = {'heading': text.heading, 'entries': text.entries}
+            if cache != self.state.get(key):
+                self.save_state(key, cache)
         sent = await self.send_message(target, text)
         if not sent:
             raise RuntimeError('AstrBot 找不到绑定会话的适配器')
@@ -311,11 +320,31 @@ class SubscriptionMonitor:
         self.diary.progress = '正在读取话题列表'
         self.diary_test_task = asyncio.create_task(self.run_diary_test(target))
         self.diary_test_task.add_done_callback(consume_task)
-        return '已开始检测「嘉心糖的手帐本」，可能需要几分钟。完成后发送一条汇总，重复发送该指令可查看进度。'
+        return '已开始检测「嘉心糖的手帐本」。首次检查当前范围，此后只查新手帐和未完成项。重复发送指令可查看进度。'
+
+    async def replay_diary(self, target, page, source):
+        if source in {'manual', 'manual_text'}:
+            key = source_key(target, 'diary_manual', TOPIC_ID)
+            cached = self.state.get(key, {}).get('report')
+        elif source in {'auto', 'auto_text'}:
+            cached = self.state.get(source_key(target, 'diary_auto_report', TOPIC_ID))
+        else:
+            return '请使用 /jupiter_diary_result 页码，查看自动汇总时在页码后加 auto。'
+        if not cached:
+            return '当前会话暂无可重看的手帐汇总。'
+        report = DiaryReport(cached['heading'], cached['entries'], source, page)
+        await self.send(target, report)
 
     async def run_diary_test(self, target):
         try:
-            report = await self.diary.test_report(self.credential(), target)
+            key = source_key(target, 'diary_manual', TOPIC_ID)
+            scan = dict(self.state.get(key, {}))
+            report = await self.diary.test_report(self.credential(), target, scan)
+            if isinstance(report, DiaryReport):
+                scan['report'] = {'heading': report.heading, 'entries': report.entries}
+            # Keep the result and cursor together, including when QQ delivery fails.
+            if scan and scan != self.state.get(key):
+                self.save_state(key, scan)
         except Exception as error:
             if self.comments.rate_limited(error):
                 report = '【手帐检测】B 站限制了话题请求，请稍后再试。'
@@ -326,6 +355,8 @@ class SubscriptionMonitor:
             self.diary.progress = '已发送检测结果'
         except Exception as error:
             self.diary.progress = f'检测结果发送失败（{type(error).__name__}）'
+            if isinstance(report, DiaryReport):
+                self.diary.progress += '，用 /jupiter_diary_result 重发'
             logger.warning('[Jupiter · 手帐] %s', self.diary.progress)
 
     async def poll(self):

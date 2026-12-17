@@ -121,7 +121,7 @@
           <div class="toggle-row"><div><label for="notify_diary_comments">嘉然评论提醒</label><p class="hint">包含评论正文和接口返回的部分楼中楼回复。</p></div><input id="notify_diary_comments" type="checkbox" role="switch"></div>
           <label for="diary_interval_seconds">手帐互动轮询间隔（秒）</label>
           <input id="diary_interval_seconds" type="number" min="120" step="1">
-          <p class="hint">默认 300 秒，最低 120 秒。每 10 分钟最多推送一条手帐提醒，多条互动合并显示。管理员发 /jupiter_diary_test 手动检测，发 /jupiter_diary_last 查看距上次互动的时间，发 /jupiter_diary 查看已推送明细。</p>
+          <p class="hint">默认 300 秒，最低 120 秒。每 10 分钟最多推送一条手帐提醒，多条互动合并显示。管理员发 /jupiter_diary_test 首次扫描后只查新手帐及未完成项，发 /jupiter_diary_result 重看合并记录，发 /jupiter_diary_last 查看距上次互动的时间。</p>
         </section>
         <section class="panel settings-panel feeds-panel">
           <div class="panel-heading"><h2>关注用户的作品评论</h2></div>
